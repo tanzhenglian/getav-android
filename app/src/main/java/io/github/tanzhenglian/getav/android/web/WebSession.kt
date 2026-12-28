@@ -326,7 +326,7 @@ open class WebSession(
         if (BLOCKED_AD_HOST_FRAGMENTS.any { host.contains(it) }) {
             return true
         }
-        if (FONT_EXTENSIONS.any { path.endsWith(it) }) {
+        if (FONT_EXTENSIONS.any { path.endsWith(it) } && !path.contains("/cdn/assets/deliveries/")) {
             return true
         }
         if (IMAGE_EXTENSIONS.any { path.endsWith(it) }) {

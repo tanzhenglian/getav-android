@@ -11,7 +11,6 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -25,7 +24,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -37,6 +35,7 @@ import androidx.compose.material.icons.filled.FastForward
 import androidx.compose.material.icons.filled.Forward10
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.FullscreenExit
+import androidx.compose.material.icons.filled.HighQuality
 import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
@@ -47,8 +46,6 @@ import androidx.compose.material.icons.filled.Replay10
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.AssistChip
-import androidx.compose.material3.AssistChipDefaults
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -104,6 +101,8 @@ import io.github.tanzhenglian.getav.android.ui.theme.Rose
 import io.github.tanzhenglian.getav.android.web.MediaPlaybackSession
 import io.github.tanzhenglian.getav.android.web.PlaybackMode
 import io.github.tanzhenglian.getav.android.web.PlaybackTimeline
+import io.github.tanzhenglian.getav.android.web.VideoQualityRules
+import io.github.tanzhenglian.getav.android.web.VideoQualitySelection
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -164,6 +163,9 @@ fun InlinePlayerStage(
     val timeline by session.timeline.collectAsState()
     val playing by session.playing.collectAsState()
     val needsSiteConfirmation by session.needsSiteConfirmation.collectAsState()
+    val qualityOptions by session.videoQualityOptions.collectAsState()
+    val selectedQuality by session.selectedQuality.collectAsState()
+    val activeVideoHeight by session.activeVideoHeight.collectAsState()
 
     val coroutineScope = rememberCoroutineScope()
     var controlsVisible by remember { mutableStateOf(true) }
@@ -174,9 +176,15 @@ fun InlinePlayerStage(
     var boostingSpeed by remember { mutableStateOf(false) }
     var optionsMenuOpen by remember { mutableStateOf(false) }
     var speedMenuOpen by remember { mutableStateOf(false) }
+    var qualityMenuOpen by remember { mutableStateOf(false) }
+
+    val qualityBadgeLabel = remember(activeVideoHeight, selectedQuality) {
+        VideoQualityRules.shortBadgeLabel(activeVideoHeight, selectedQuality)
+    }
 
     val canSeek = mode == PlaybackMode.Native && timeline.canSeek
-    val showOverlay = controlsVisible || !playing || mode != PlaybackMode.Native || scrubValue != null
+    val showOverlay = controlsVisible || !playing || mode != PlaybackMode.Native ||
+        scrubValue != null || optionsMenuOpen || speedMenuOpen || qualityMenuOpen
 
     fun cancelAutoHide() {
         hideJob?.cancel()
@@ -528,7 +536,7 @@ fun InlinePlayerStage(
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(if (isFullscreen) 136.dp else 96.dp)
+                            .height(96.dp)
                             .align(Alignment.BottomCenter)
                             .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.80f))))
                     )
@@ -588,6 +596,15 @@ fun InlinePlayerStage(
                             expanded = optionsMenuOpen,
                             onDismissRequest = { optionsMenuOpen = false }
                         ) {
+                            DropdownMenuItem(
+                                text = { Text("视频清晰度（$qualityBadgeLabel）") },
+                                leadingIcon = { Icon(Icons.Default.HighQuality, contentDescription = null) },
+                                enabled = mode == PlaybackMode.Native,
+                                onClick = {
+                                    optionsMenuOpen = false
+                                    qualityMenuOpen = true
+                                }
+                            )
                             DropdownMenuItem(
                                 text = { Text("播放速度（${PlayerPreferences.rateLabel(rate)}）") },
                                 leadingIcon = { Icon(Icons.Default.Speed, contentDescription = null) },
@@ -700,7 +717,7 @@ fun InlinePlayerStage(
                         }
                     }
 
-                    // 底部进度条与时间 / 全屏按钮
+                    // 底部进度条与时间 / 清晰度 / 倍速 / 全屏按钮
                     val shown = scrubValue ?: timeline.elapsed
                     val upper = max(timeline.end, timeline.start + 0.01)
                     Column(
@@ -709,12 +726,6 @@ fun InlinePlayerStage(
                             .align(Alignment.BottomCenter)
                             .padding(horizontal = 12.dp, vertical = 6.dp)
                     ) {
-                        if (isFullscreen) {
-                            QuickSkipBar(
-                                enabled = canSeek,
-                                onSkip = { delta -> triggerSkip(delta, showFeedback = false) }
-                            )
-                        }
                         Slider(
                             value = min(max(timeline.start, shown), upper).toFloat(),
                             onValueChange = {
@@ -769,6 +780,82 @@ fun InlinePlayerStage(
                                 )
                             }
                             Spacer(modifier = Modifier.weight(1f))
+                            Box {
+                                Text(
+                                    text = qualityBadgeLabel,
+                                    color = Color.White.copy(alpha = 0.90f),
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .clickable {
+                                            cancelAutoHide()
+                                            qualityMenuOpen = true
+                                        }
+                                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                                )
+                                DropdownMenu(
+                                    expanded = qualityMenuOpen,
+                                    onDismissRequest = {
+                                        qualityMenuOpen = false
+                                        scheduleAutoHide()
+                                    }
+                                ) {
+                                    DropdownMenuItem(
+                                        text = { Text("最高清（默认）") },
+                                        trailingIcon = if (selectedQuality == VideoQualitySelection.Highest) {
+                                            { Icon(Icons.Default.Check, contentDescription = null, tint = Rose) }
+                                        } else null,
+                                        onClick = {
+                                            qualityMenuOpen = false
+                                            session.selectVideoQuality(VideoQualitySelection.Highest)
+                                            scheduleAutoHide()
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("自动（自适应）") },
+                                        trailingIcon = if (selectedQuality == VideoQualitySelection.Auto) {
+                                            { Icon(Icons.Default.Check, contentDescription = null, tint = Rose) }
+                                        } else null,
+                                        onClick = {
+                                            qualityMenuOpen = false
+                                            session.selectVideoQuality(VideoQualitySelection.Auto)
+                                            scheduleAutoHide()
+                                        }
+                                    )
+                                    if (qualityOptions.size > 1) {
+                                        qualityOptions.forEach { option ->
+                                            val isSelected = selectedQuality == option.selection
+                                            DropdownMenuItem(
+                                                text = { Text(option.label) },
+                                                trailingIcon = if (isSelected) {
+                                                    { Icon(Icons.Default.Check, contentDescription = null, tint = Rose) }
+                                                } else null,
+                                                onClick = {
+                                                    qualityMenuOpen = false
+                                                    session.selectVideoQuality(option.selection)
+                                                    scheduleAutoHide()
+                                                }
+                                            )
+                                        }
+                                    } else {
+                                        val singleLabel = activeVideoHeight?.let {
+                                            VideoQualityRules.resolutionLabel(it, 0)
+                                        } ?: "默认"
+                                        DropdownMenuItem(
+                                            text = {
+                                                Text(
+                                                    text = "当前片源为单一清晰度（$singleLabel）",
+                                                    fontSize = 12.sp,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            },
+                                            enabled = false,
+                                            onClick = {}
+                                        )
+                                    }
+                                }
+                            }
                             Text(
                                 text = PlayerPreferences.rateLabel(rate),
                                 color = Color.White.copy(alpha = 0.85f),
@@ -814,50 +901,6 @@ fun InlinePlayerStage(
                         .background(Rose)
                 )
             }
-        }
-    }
-}
-
-@Composable
-private fun QuickSkipBar(
-    enabled: Boolean,
-    onSkip: (Int) -> Unit
-) {
-    val steps = listOf(
-        -600 to "-10m",
-        -300 to "-5m",
-        -60 to "-1m",
-        -30 to "-30s",
-        -5 to "-5s",
-        5 to "+5s",
-        30 to "+30s",
-        60 to "+1m",
-        300 to "+5m",
-        600 to "+10m"
-    )
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .horizontalScroll(rememberScrollState())
-            .padding(bottom = 4.dp),
-        horizontalArrangement = Arrangement.spacedBy(6.dp)
-    ) {
-        steps.forEach { (delta, label) ->
-            AssistChip(
-                onClick = { onSkip(delta) },
-                enabled = enabled,
-                label = {
-                    Text(
-                        text = label,
-                        fontSize = 11.sp,
-                        fontFamily = FontFamily.Monospace
-                    )
-                },
-                colors = AssistChipDefaults.assistChipColors(
-                    containerColor = Color.Black.copy(alpha = 0.45f),
-                    labelColor = Color.White
-                )
-            )
         }
     }
 }

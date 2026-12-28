@@ -7,6 +7,8 @@ import io.github.tanzhenglian.getav.android.model.NavigationGroup
 import io.github.tanzhenglian.getav.android.model.PlayerPreferences
 import io.github.tanzhenglian.getav.android.model.WatchEntry
 import io.github.tanzhenglian.getav.android.web.FilmSource
+import io.github.tanzhenglian.getav.android.web.VideoQualityRules
+import io.github.tanzhenglian.getav.android.web.VideoQualitySelection
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -102,5 +104,23 @@ class FilmModelsTest {
         assertEquals("https://getav.live/zh/videos/dldss-604", source.buildReferer("https://getav.live/api/m3u8"))
         assertEquals("https://getav.live", source.buildOriginHeader("https://cdn.example.net/v/master.m3u8"))
         assertNull(source.buildOriginHeader("https://getav.live/api/m3u8"))
+    }
+
+    @Test
+    fun videoQualityRules_sortsDescendingAndDeduplicatesByHighestBitrate() {
+        val raw = listOf(
+            VideoQualitySelection.Fixed(0, 0, height = 480, bitrate = 900_000),
+            VideoQualitySelection.Fixed(0, 1, height = 1080, bitrate = 3_000_000),
+            VideoQualitySelection.Fixed(0, 2, height = 1080, bitrate = 5_500_000),
+            VideoQualitySelection.Fixed(0, 3, height = 2160, bitrate = 12_000_000),
+            VideoQualitySelection.Fixed(0, 4, height = 720, bitrate = 2_000_000)
+        )
+        val options = VideoQualityRules.buildUniqueSortedOptions(raw)
+        assertEquals(listOf("4K (2160p)", "1080p", "720p", "480p"), options.map { it.label })
+        assertEquals(5_500_000, options[1].bitrate)
+        assertEquals("1080p", VideoQualityRules.shortBadgeLabel(1080, VideoQualitySelection.Highest))
+        assertEquals("最高清", VideoQualityRules.shortBadgeLabel(null, VideoQualitySelection.Highest))
+        assertEquals("自动 720p", VideoQualityRules.shortBadgeLabel(720, VideoQualitySelection.Auto))
+        assertEquals("4K", VideoQualityRules.shortBadgeLabel(2160, VideoQualitySelection.Highest))
     }
 }

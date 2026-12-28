@@ -11,6 +11,9 @@ import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
+import androidx.media3.common.TrackSelectionOverride
+import androidx.media3.common.Tracks
+import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
@@ -34,7 +37,11 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import java.net.URI
 import java.util.Locale
 import java.util.concurrent.TimeUnit
@@ -64,6 +71,78 @@ data class SubtitleTrack(
     val lang: String = "zh"
 )
 
+sealed class VideoQualitySelection {
+    data object Highest : VideoQualitySelection()
+    data object Auto : VideoQualitySelection()
+    data class Fixed(
+        val groupIndex: Int,
+        val trackIndex: Int,
+        val height: Int,
+        val bitrate: Int
+    ) : VideoQualitySelection()
+}
+
+data class VideoQualityOption(
+    val id: String,
+    val label: String,
+    val height: Int,
+    val bitrate: Int,
+    val selection: VideoQualitySelection
+)
+
+object VideoQualityRules {
+    fun resolutionLabel(height: Int, bitrate: Int): String = when {
+        height >= 2160 -> "4K (2160p)"
+        height > 0 -> "${height}p"
+        bitrate > 0 -> "${bitrate / 1000}kbps"
+        else -> "默认"
+    }
+
+    fun shortBadgeLabel(height: Int?, selection: VideoQualitySelection): String = when (selection) {
+        VideoQualitySelection.Highest -> height?.let { if (it >= 2160) "4K" else "${it}p" } ?: "最高清"
+        VideoQualitySelection.Auto -> height?.let { "自动 ${if (it >= 2160) "4K" else "${it}p"}" } ?: "自动"
+        is VideoQualitySelection.Fixed -> when {
+            selection.height >= 2160 -> "4K"
+            selection.height > 0 -> "${selection.height}p"
+            selection.bitrate > 0 -> "${selection.bitrate / 1000}k"
+            else -> "画质"
+        }
+    }
+
+    /**
+     * 对视频轨道按分辨率/码率去重并降序排列，同一分辨率保留最高码率轨道。
+     */
+    fun buildUniqueSortedOptions(
+        rawTracks: List<VideoQualitySelection.Fixed>
+    ): List<VideoQualityOption> {
+        if (rawTracks.isEmpty()) return emptyList()
+        val hasHeight = rawTracks.any { it.height > 0 }
+        val deduped = if (hasHeight) {
+            rawTracks
+                .filter { it.height > 0 }
+                .groupBy { it.height }
+                .values
+                .map { sameHeight -> sameHeight.maxBy { it.bitrate } }
+                .sortedWith(compareByDescending<VideoQualitySelection.Fixed> { it.height }.thenByDescending { it.bitrate })
+        } else {
+            rawTracks
+                .groupBy { it.bitrate }
+                .values
+                .map { it.first() }
+                .sortedByDescending { it.bitrate }
+        }
+        return deduped.map { fixed ->
+            VideoQualityOption(
+                id = "${fixed.groupIndex}:${fixed.trackIndex}:${fixed.height}:${fixed.bitrate}",
+                label = resolutionLabel(fixed.height, fixed.bitrate),
+                height = fixed.height,
+                bitrate = fixed.bitrate,
+                selection = fixed
+            )
+        }
+    }
+}
+
 data class FilmSource(
     val url: String,
     val page: String,
@@ -71,6 +150,7 @@ data class FilmSource(
     val referrerPolicy: String = "strict-origin-when-cross-origin",
     val cors: Boolean = false,
     val isHls: Boolean = true,
+    val masterPlaylist: String? = null,
     val subtitles: List<SubtitleTrack> = emptyList()
 ) {
     fun buildReferer(targetUrl: String): String? {
@@ -108,6 +188,7 @@ data class FilmSource(
 private data class InspectResult(
     val kind: String = "missing",
     val url: String? = null,
+    val masterPlaylist: String? = null,
     val page: String? = null,
     val userAgent: String? = null,
     val policy: String? = null,
@@ -151,6 +232,16 @@ class MediaPlaybackSession(
     private val _needsSiteConfirmation = MutableStateFlow(false)
     val needsSiteConfirmation: StateFlow<Boolean> = _needsSiteConfirmation.asStateFlow()
 
+    private val _videoQualityOptions = MutableStateFlow<List<VideoQualityOption>>(emptyList())
+    val videoQualityOptions: StateFlow<List<VideoQualityOption>> = _videoQualityOptions.asStateFlow()
+
+    private val _selectedQuality = MutableStateFlow<VideoQualitySelection>(VideoQualitySelection.Highest)
+    val selectedQuality: StateFlow<VideoQualitySelection> = _selectedQuality.asStateFlow()
+
+    private val _activeVideoHeight = MutableStateFlow<Int?>(null)
+    val activeVideoHeight: StateFlow<Int?> = _activeVideoHeight.asStateFlow()
+
+    private val trackSelector: DefaultTrackSelector
     val player: ExoPlayer
 
     private var active = false
@@ -163,6 +254,7 @@ class MediaPlaybackSession(
     private var playingSinceMs: Long? = null
     private var lastFailure: String? = null
     private var source: FilmSource? = null
+    private var lastVideoGroups: List<Tracks.Group> = emptyList()
     @Volatile
     private var sniffedHls: SniffedHlsRequest? = null
     @Volatile
@@ -173,11 +265,12 @@ class MediaPlaybackSession(
     private var timelineJob: Job? = null
 
     init {
-        val trackSelector = DefaultTrackSelector(appContext).apply {
+        trackSelector = DefaultTrackSelector(appContext).apply {
             setParameters(
                 buildUponParameters()
                     .setMaxVideoSize(Int.MAX_VALUE, Int.MAX_VALUE)
                     .setMaxVideoBitrate(Int.MAX_VALUE)
+                    .setForceHighestSupportedBitrate(true)
             )
         }
         val bandwidthMeter = DefaultBandwidthMeter.Builder(appContext)
@@ -242,7 +335,78 @@ class MediaPlaybackSession(
                 if (!active || _mode.value == PlaybackMode.WebPlayer) return
                 recoverFromPlayerError(error)
             }
+
+            override fun onTracksChanged(tracks: Tracks) {
+                if (!active || _mode.value == PlaybackMode.WebPlayer) return
+                updateVideoTracks(tracks)
+            }
+
+            override fun onVideoSizeChanged(videoSize: VideoSize) {
+                if (!active || _mode.value == PlaybackMode.WebPlayer) return
+                if (videoSize.height > 0) {
+                    _activeVideoHeight.value = videoSize.height
+                }
+            }
         })
+    }
+
+    private fun updateVideoTracks(tracks: Tracks) {
+        val videoGroups = tracks.groups.filter { it.type == C.TRACK_TYPE_VIDEO }
+        lastVideoGroups = videoGroups
+        val rawTracks = mutableListOf<VideoQualitySelection.Fixed>()
+        var currentHeight: Int? = null
+        videoGroups.forEachIndexed { gIdx, group ->
+            for (tIdx in 0 until group.length) {
+                val fmt = group.getTrackFormat(tIdx)
+                if (group.isTrackSelected(tIdx) && fmt.height > 0) {
+                    currentHeight = fmt.height
+                }
+                if (group.isTrackSupported(tIdx)) {
+                    rawTracks.add(
+                        VideoQualitySelection.Fixed(
+                            groupIndex = gIdx,
+                            trackIndex = tIdx,
+                            height = fmt.height.coerceAtLeast(0),
+                            bitrate = fmt.bitrate.coerceAtLeast(0)
+                        )
+                    )
+                }
+            }
+        }
+        if (currentHeight != null) {
+            _activeVideoHeight.value = currentHeight
+        }
+        _videoQualityOptions.value = VideoQualityRules.buildUniqueSortedOptions(rawTracks)
+    }
+
+    fun selectVideoQuality(selection: VideoQualitySelection) {
+        _selectedQuality.value = selection
+        applyTrackSelectionParameters(selection)
+    }
+
+    private fun applyTrackSelectionParameters(selection: VideoQualitySelection) {
+        val builder = trackSelector.buildUponParameters()
+            .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
+            .setMaxVideoSize(Int.MAX_VALUE, Int.MAX_VALUE)
+            .setMaxVideoBitrate(Int.MAX_VALUE)
+        when (selection) {
+            VideoQualitySelection.Highest -> {
+                builder.setForceHighestSupportedBitrate(true)
+            }
+            VideoQualitySelection.Auto -> {
+                builder.setForceHighestSupportedBitrate(false)
+            }
+            is VideoQualitySelection.Fixed -> {
+                builder.setForceHighestSupportedBitrate(false)
+                val group = lastVideoGroups.getOrNull(selection.groupIndex)
+                if (group != null && selection.trackIndex in 0 until group.length) {
+                    builder.setOverrideForType(
+                        TrackSelectionOverride(group.mediaTrackGroup, listOf(selection.trackIndex))
+                    )
+                }
+            }
+        }
+        trackSelector.setParameters(builder)
     }
 
     fun start(atSeconds: Double, rate: Double, volume: Double) {
@@ -462,7 +626,10 @@ class MediaPlaybackSession(
             ?: return null
         val page = result.page?.takeIf { it.isNotBlank() } ?: currentUrl ?: entryUrl
         val ua = result.userAgent?.takeIf { it.isNotBlank() } ?: webView.settings.userAgentString.orEmpty()
-        val isHls = result.playlists?.contains(url) == true ||
+        val hasSyntheticMaster = !result.masterPlaylist.isNullOrBlank() &&
+            result.masterPlaylist.trimStart().startsWith("#EXTM3U")
+        val isHls = hasSyntheticMaster ||
+            result.playlists?.contains(url) == true ||
             runCatching { URI(url).path?.endsWith(".m3u8", ignoreCase = true) == true }.getOrDefault(false)
         return FilmSource(
             url = url,
@@ -471,6 +638,7 @@ class MediaPlaybackSession(
             referrerPolicy = result.policy ?: "strict-origin-when-cross-origin",
             cors = result.cors ?: false,
             isHls = isHls,
+            masterPlaylist = if (hasSyntheticMaster) result.masterPlaylist else null,
             subtitles = result.subtitles.orEmpty()
         )
     }
@@ -492,6 +660,17 @@ class MediaPlaybackSession(
             .addInterceptor { chain ->
                 val req = chain.request()
                 val targetUrl = req.url.toString()
+                if (targetUrl == SYNTHETIC_MASTER_URL && !filmSource.masterPlaylist.isNullOrEmpty()) {
+                    val mime = "application/vnd.apple.mpegurl"
+                    return@addInterceptor Response.Builder()
+                        .request(req)
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(200)
+                        .message("OK")
+                        .header("Content-Type", mime)
+                        .body(filmSource.masterPlaylist.toResponseBody(mime.toMediaType()))
+                        .build()
+                }
                 val builder = req.newBuilder()
                     .header("User-Agent", filmSource.userAgent)
                 filmSource.buildReferer(targetUrl)?.let { builder.header("Referer", it) }
@@ -507,7 +686,8 @@ class MediaPlaybackSession(
         val dataSourceFactory = OkHttpDataSource.Factory(okHttp)
             .setUserAgent(filmSource.userAgent)
 
-        val mediaItemBuilder = MediaItem.Builder().setUri(Uri.parse(filmSource.url))
+        val playbackUri = if (!filmSource.masterPlaylist.isNullOrEmpty()) SYNTHETIC_MASTER_URL else filmSource.url
+        val mediaItemBuilder = MediaItem.Builder().setUri(Uri.parse(playbackUri))
         if (filmSource.isHls) {
             mediaItemBuilder.setMimeType(MimeTypes.APPLICATION_M3U8)
         }
@@ -732,6 +912,13 @@ class MediaPlaybackSession(
         sniffedHls = null
         adPlaying = false
         source = null
+        lastVideoGroups = emptyList()
+        _videoQualityOptions.value = emptyList()
+        _activeVideoHeight.value = null
+        if (_selectedQuality.value is VideoQualitySelection.Fixed) {
+            _selectedQuality.value = VideoQualitySelection.Highest
+        }
+        applyTrackSelectionParameters(_selectedQuality.value)
         _playing.value = false
         player.stop()
         player.clearMediaItems()
@@ -753,5 +940,9 @@ class MediaPlaybackSession(
         player.release()
         scope.cancel()
         destroy()
+    }
+
+    companion object {
+        private const val SYNTHETIC_MASTER_URL = "https://getav-master.invalid/master.m3u8"
     }
 }

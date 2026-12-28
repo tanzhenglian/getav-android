@@ -67,7 +67,7 @@
     return 10;
   }
 
-  function collectSubtitles(main) {
+  function collectSubtitles(main, fiberMovie) {
     const byUrl = new Map();
     const addTrack = (rawUrl, label, lang) => {
       const u = mediaURL(rawUrl);
@@ -83,6 +83,13 @@
         byUrl.set(u, {url: u, label: detectedLabel, lang: detectedLang});
       }
     };
+    if (Array.isArray(fiberMovie?.subtitles)) {
+      for (const s of fiberMovie.subtitles) {
+        if (s && s.filePath) {
+          addTrack(s.filePath, s.source === "refined" && /^zh/i.test(s.language || "") ? "AI 精校中字" : "", s.language || "");
+        }
+      }
+    }
     if (main) {
       for (const t of main.querySelectorAll("track[src]")) {
         addTrack(t.getAttribute("src"), t.label, t.srclang);
@@ -103,6 +110,100 @@
     return [...byUrl.values()]
       .sort((a, b) => subtitlePriority(b) - subtitlePriority(a))
       .slice(0, 8);
+  }
+
+  function findFiberMovie(anchorEl) {
+    const startNodes = [anchorEl, document.querySelector(widget), document.querySelector("video")].filter(Boolean);
+    for (const node of startNodes) {
+      try {
+        const fk = Object.keys(node).find(k => k.indexOf("__reactFiber") === 0);
+        if (!fk) continue;
+        let cur = node[fk];
+        for (let i = 0; i < 45 && cur; i++, cur = cur.return) {
+          const m = cur.memoizedProps?.movie;
+          if (m && typeof m === "object" && (Array.isArray(m.videoSources) || Array.isArray(m.subtitles))) {
+            return m;
+          }
+        }
+      } catch {}
+    }
+    return null;
+  }
+
+  function buildMasterFromVideoSources(fiberMovie) {
+    const sources = Array.isArray(fiberMovie?.videoSources) ? fiberMovie.videoSources : [];
+    if (!sources.length) return null;
+
+    const qualitySpec = {
+      "4k": {height: 2160, width: 3840, bandwidth: 15000000, name: "4K"},
+      "2160p": {height: 2160, width: 3840, bandwidth: 15000000, name: "2160p"},
+      "1440p": {height: 1440, width: 2560, bandwidth: 9000000, name: "1440p"},
+      "1080p": {height: 1080, width: 1920, bandwidth: 6000000, name: "1080p"},
+      "720p": {height: 720, width: 1280, bandwidth: 3000000, name: "720p"},
+      "480p": {height: 480, width: 854, bandwidth: 1000000, name: "480p"},
+      "360p": {height: 360, width: 640, bandwidth: 700000, name: "360p"},
+      "240p": {height: 240, width: 426, bandwidth: 400000, name: "240p"}
+    };
+
+    // 按版本前缀（如 uc-u / cn / raw / 4k）分组，选中最高优先级的版本组（与网站默认播放版本一致）
+    const groups = new Map();
+    for (const s of sources) {
+      const u = mediaURL(s?.url);
+      if (!u) continue;
+      const rawType = String(s.type || "default").toLowerCase();
+      const qMatch = rawType.match(/(?:^|[_-])(4k|2160p|1440p|1080p|720p|480p|360p|240p)$/);
+      const qKey = qMatch ? qMatch[1] : "";
+      const spec = qKey ? qualitySpec[qKey] : null;
+      const versionKey = qMatch ? rawType.slice(0, qMatch.index) || "default" : rawType;
+      const priority = Number(s.priority) || 0;
+      if (!groups.has(versionKey)) {
+        groups.set(versionKey, {maxPriority: priority, maxHeight: spec?.height || 0, variants: new Map()});
+      }
+      const g = groups.get(versionKey);
+      if (priority > g.maxPriority) g.maxPriority = priority;
+      if ((spec?.height || 0) > g.maxHeight) g.maxHeight = spec.height;
+      const dedupeKey = spec ? String(spec.height) : u;
+      const existing = g.variants.get(dedupeKey);
+      if (!existing || priority > existing.priority) {
+        g.variants.set(dedupeKey, {
+          url: u,
+          priority,
+          height: spec?.height || 0,
+          width: spec?.width || 0,
+          bandwidth: spec?.bandwidth || 3000000,
+          name: spec?.name || "default"
+        });
+      }
+    }
+    if (!groups.size) return null;
+
+    const bestGroup = [...groups.values()].sort((a, b) =>
+      (b.maxPriority - a.maxPriority) || (b.maxHeight - a.maxHeight) || (b.variants.size - a.variants.size)
+    )[0];
+    const variants = [...bestGroup.variants.values()].sort((a, b) => a.height - b.height);
+    if (!variants.length) return null;
+
+    const highest = variants[variants.length - 1];
+    const origins = [...new Set(variants.map(v => new URL(v.url).origin))];
+    if (variants.length === 1 || variants.every(v => v.height === 0)) {
+      return {url: highest.url, masterPlaylist: null, origins, playlists: [highest.url]};
+    }
+
+    const lines = ["#EXTM3U", "#EXT-X-VERSION:3"];
+    for (const v of variants) {
+      if (v.height > 0 && v.width > 0) {
+        lines.push(`#EXT-X-STREAM-INF:BANDWIDTH=${v.bandwidth},RESOLUTION=${v.width}x${v.height},NAME="${v.name}"`);
+      } else {
+        lines.push(`#EXT-X-STREAM-INF:BANDWIDTH=${v.bandwidth}`);
+      }
+      lines.push(v.url);
+    }
+    return {
+      url: highest.url,
+      masterPlaylist: lines.join("\n") + "\n",
+      origins,
+      playlists: variants.map(v => v.url)
+    };
   }
 
   function pickManifest(records, direct, allowTiming) {
@@ -127,7 +228,7 @@
   window.missavFilm = {
     subtitles() {
       const main = document.querySelector("video");
-      return collectSubtitles(main);
+      return collectSubtitles(main, findFiberMovie(main));
     },
     inspect(records, stage) {
     if (document.querySelector("#challenge-running, #challenge-stage") ||
@@ -143,6 +244,25 @@
 
     const videos = [...document.querySelectorAll("video")].filter(v => !v.closest(unwanted));
     const main = videos.find(v => v.closest(widget)) || videos.sort((a, b) => area(b) - area(a))[0];
+
+    // 优先从 React Fiber movie.videoSources 组装完整多清晰度主清单，避免只嗅探到 hls.js 首选的 240p 子流
+    const fiberMovie = findFiberMovie(main);
+    const structured = buildMasterFromVideoSources(fiberMovie);
+    if (structured) {
+      return {
+        kind: "media",
+        url: structured.url,
+        masterPlaylist: structured.masterPlaylist,
+        page: location.href,
+        userAgent: navigator.userAgent,
+        policy: document.querySelector('meta[name="referrer"]')?.content || "strict-origin-when-cross-origin",
+        cors: true,
+        origins: structured.origins,
+        playlists: structured.playlists,
+        subtitles: collectSubtitles(main, fiberMovie)
+      };
+    }
+
     if (!main) {
       const frame = [...document.querySelectorAll("iframe")].filter(f => !f.closest(unwanted) &&
         (f.closest(widget) || f.hasAttribute("allowfullscreen"))).sort((a, b) => area(b) - area(a))[0];
@@ -215,7 +335,7 @@
         cors: !!chosen || (main && main.crossOrigin !== null),
         origins: [...origins],
         playlists: [...playlists],
-        subtitles: collectSubtitles(main)
+        subtitles: collectSubtitles(main, fiberMovie)
       };
     }
 
