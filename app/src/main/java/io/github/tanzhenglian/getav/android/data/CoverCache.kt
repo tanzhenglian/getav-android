@@ -1,10 +1,10 @@
 package io.github.tanzhenglian.getav.android.data
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.ImageDecoder
 import android.os.Build
 import android.webkit.CookieManager
-import androidx.annotation.RequiresApi
 import coil3.ImageLoader
 import coil3.asImage
 import coil3.decode.DecodeResult
@@ -23,7 +23,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okio.Path.Companion.toOkioPath
+import org.aomedia.avif.android.AvifDecoder
 import java.io.File
+import java.io.IOException
+import java.nio.ByteBuffer
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 
@@ -69,9 +72,7 @@ object CoverCache {
         imageLoader = ImageLoader.Builder(appContext)
             .components {
                 add(OkHttpNetworkFetcherFactory(callFactory = { okHttp }))
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    add(AvifImageDecoderFactory())
-                }
+                add(AvifImageDecoderFactory())
             }
             .memoryCache {
                 MemoryCache.Builder()
@@ -140,9 +141,9 @@ object CoverCache {
     }
 
     /**
-     * 使用 Android 12+ 系统 ImageDecoder 原生解码 AVIF 封面图。
+     * 使用官方 AOMedia libavif (libdav1d) 解码全部 AVIF 封面图（含 AV1 High / yuv444p 与 10-bit），
+     * 解决系统 ImageDecoder 不支持 High Profile (MA1A) AVIF 的问题并兼容 Android 10+。
      */
-    @RequiresApi(Build.VERSION_CODES.S)
     private class AvifImageDecoderFactory : Decoder.Factory {
         override fun create(
             result: SourceFetchResult,
@@ -169,20 +170,45 @@ object CoverCache {
         }
     }
 
-    @RequiresApi(Build.VERSION_CODES.S)
     private class AvifImageDecoder(
         private val source: ImageSource
     ) : Decoder {
         override suspend fun decode(): DecodeResult = withContext(Dispatchers.IO) {
-            val file = source.file().toFile()
-            val imgSource = ImageDecoder.createSource(file)
-            val bitmap = ImageDecoder.decodeBitmap(imgSource) { decoder, _, _ ->
-                decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+            val bytes = source.source().use { it.readByteArray() }
+            if (bytes.isEmpty()) throw IOException("Empty AVIF payload")
+
+            val directBuffer = ByteBuffer.allocateDirect(bytes.size)
+            directBuffer.put(bytes)
+            directBuffer.rewind()
+
+            val info = AvifDecoder.Info()
+            if (AvifDecoder.getInfo(directBuffer, bytes.size, info) &&
+                info.width in 1..8192 &&
+                info.height in 1..8192
+            ) {
+                val bitmap = Bitmap.createBitmap(info.width, info.height, Bitmap.Config.ARGB_8888)
+                directBuffer.rewind()
+                if (AvifDecoder.decode(directBuffer, bytes.size, bitmap, 1)) {
+                    return@withContext DecodeResult(
+                        image = bitmap.asImage(),
+                        isSampled = false
+                    )
+                }
+                bitmap.recycle()
             }
-            DecodeResult(
-                image = bitmap.asImage(),
-                isSampled = false
-            )
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                directBuffer.rewind()
+                val imgSource = ImageDecoder.createSource(directBuffer)
+                val bitmap = ImageDecoder.decodeBitmap(imgSource) { decoder, _, _ ->
+                    decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                }
+                return@withContext DecodeResult(
+                    image = bitmap.asImage(),
+                    isSampled = false
+                )
+            }
+            throw IOException("Failed to decode AVIF image")
         }
     }
 }
