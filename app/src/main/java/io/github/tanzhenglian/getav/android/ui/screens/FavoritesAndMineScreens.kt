@@ -1,0 +1,1079 @@
+package io.github.tanzhenglian.getav.android.ui.screens
+
+import android.text.format.Formatter
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AddCircleOutline
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.FavoriteBorder
+import androidx.compose.material.icons.filled.Public
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.RadioButtonDefaults
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import io.github.tanzhenglian.getav.android.BuildConfig
+import io.github.tanzhenglian.getav.android.data.CoverCache
+import io.github.tanzhenglian.getav.android.data.DirectoryFetchResult
+import io.github.tanzhenglian.getav.android.data.DomainAddResult
+import io.github.tanzhenglian.getav.android.data.DomainAutoSelector
+import io.github.tanzhenglian.getav.android.data.DomainProbe
+import io.github.tanzhenglian.getav.android.data.DomainProbeResult
+import io.github.tanzhenglian.getav.android.data.DomainProbeStatus
+import io.github.tanzhenglian.getav.android.data.DomainRemoveResult
+import io.github.tanzhenglian.getav.android.data.DomainSelectionMode
+import io.github.tanzhenglian.getav.android.data.FilmLibrary
+import io.github.tanzhenglian.getav.android.data.Site
+import io.github.tanzhenglian.getav.android.model.Film
+import io.github.tanzhenglian.getav.android.model.PlayerPreferences
+import io.github.tanzhenglian.getav.android.model.SearchScript
+import io.github.tanzhenglian.getav.android.ui.components.DomainDirectoryOverlay
+import io.github.tanzhenglian.getav.android.ui.components.EmptyStateView
+import io.github.tanzhenglian.getav.android.ui.components.FilmTile
+import io.github.tanzhenglian.getav.android.ui.theme.Ink
+import io.github.tanzhenglian.getav.android.ui.theme.InkCard
+import io.github.tanzhenglian.getav.android.ui.theme.Rose
+import io.github.tanzhenglian.getav.android.ui.theme.SubtleBorder
+import kotlinx.coroutines.launch
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun FavoritesScreen(
+    library: FilmLibrary,
+    activePreviewId: String?,
+    onTogglePreview: (String?) -> Unit,
+    onOpenDetail: (Film) -> Unit
+) {
+    val favorites by library.favorites.collectAsState()
+    val cardPreviews by library.cardPreviews.collectAsState()
+
+    Scaffold(
+        containerColor = Ink,
+        topBar = {
+            TopAppBar(
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = Ink),
+                title = { Text("收藏", fontWeight = FontWeight.Bold) }
+            )
+        }
+    ) { innerPadding ->
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+        ) {
+            if (favorites.isEmpty()) {
+                EmptyStateView(
+                    icon = Icons.Default.FavoriteBorder,
+                    title = "还没有收藏",
+                    description = "在播放页点爱心，或长按影片卡片收藏。"
+                )
+            } else {
+                BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                    val columns = when {
+                        maxWidth >= 900.dp -> 4
+                        maxWidth >= 600.dp -> 3
+                        else -> 2
+                    }
+                    LazyVerticalGrid(
+                        columns = GridCells.Fixed(columns),
+                        contentPadding = PaddingValues(16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp),
+                        modifier = Modifier.fillMaxSize()
+                    ) {
+                        items(items = favorites, key = { it.id }) { film ->
+                            FilmTile(
+                                film = film,
+                                isPreviewing = activePreviewId == film.id,
+                                previewsEnabled = cardPreviews,
+                                isFavorite = true,
+                                onOpenDetail = {
+                                    onTogglePreview(null)
+                                    onOpenDetail(it)
+                                },
+                                onTogglePreview = {
+                                    onTogglePreview(if (activePreviewId == film.id) null else film.id)
+                                },
+                                onToggleFavorite = { library.toggleFavorite(film) }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun MineScreen(
+    library: FilmLibrary,
+    onOpenDomainSettings: () -> Unit,
+    onOpenDetail: (Film) -> Unit
+) {
+    val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
+    val activeHost by Site.activeHostFlow.collectAsState()
+    val cardPreviews by library.cardPreviews.collectAsState()
+    val rate by library.playerRate.collectAsState()
+    val remembersHistory by library.remembersHistory.collectAsState()
+    val searchScript by library.searchScript.collectAsState()
+    val history by library.history.collectAsState()
+
+    var cacheBytes by remember { mutableLongStateOf(0L) }
+    var showRatePicker by remember { mutableStateOf(false) }
+    var showScriptPicker by remember { mutableStateOf(false) }
+    var confirmClearHistory by remember { mutableStateOf(false) }
+    var confirmClearCache by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        cacheBytes = CoverCache.cacheSizeBytes()
+    }
+
+    val formattedCache = remember(cacheBytes) {
+        Formatter.formatFileSize(context, cacheBytes)
+    }
+
+    Scaffold(
+        containerColor = Ink,
+        topBar = {
+            TopAppBar(
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = Ink),
+                title = { Text("我的", fontWeight = FontWeight.Bold) }
+            )
+        }
+    ) { innerPadding ->
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            item(key = "sec_domain") {
+                MineSectionHeader("站点域名")
+                MineCard {
+                    MineNavRow(
+                        label = "默认主域名",
+                        value = activeHost,
+                        onClick = onOpenDomainSettings
+                    )
+                }
+            }
+
+            item(key = "sec_browse") {
+                MineSectionHeader("浏览偏好")
+                MineCard {
+                    MineSwitchRow(
+                        label = "显示卡片预览按钮",
+                        checked = cardPreviews,
+                        onCheckedChange = { library.setCardPreviews(it) }
+                    )
+                }
+                Text(
+                    text = "轻点卡片直接进入详情；开启后可在封面右上角点击独立按钮静音预览。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 6.dp, start = 4.dp, end = 4.dp)
+                )
+            }
+
+            item(key = "sec_playback") {
+                MineSectionHeader("播放偏好")
+                MineCard {
+                    MineNavRow(
+                        label = "默认倍速",
+                        value = PlayerPreferences.rateLabel(rate),
+                        onClick = { showRatePicker = true }
+                    )
+                    HorizontalDivider(color = SubtleBorder, modifier = Modifier.padding(horizontal = 14.dp))
+                    MineSwitchRow(
+                        label = "记录观看进度",
+                        checked = remembersHistory,
+                        onCheckedChange = { library.setRemembersHistory(it) }
+                    )
+                }
+            }
+
+            item(key = "sec_search") {
+                MineSectionHeader("搜索偏好")
+                MineCard {
+                    MineNavRow(
+                        label = "搜索用字",
+                        value = searchScript.title,
+                        onClick = { showScriptPicker = true }
+                    )
+                }
+            }
+
+            item(key = "sec_cache") {
+                MineSectionHeader("存储与缓存")
+                MineCard {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("图片与推荐缓存", style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
+                        Text(
+                            text = formattedCache,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    HorizontalDivider(color = SubtleBorder, modifier = Modifier.padding(horizontal = 14.dp))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(enabled = cacheBytes > 0L) { confirmClearCache = true }
+                            .padding(horizontal = 14.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "清理缓存",
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = if (cacheBytes > 0L) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+                        )
+                    }
+                }
+            }
+
+            item(key = "sec_version") {
+                MineCard {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("版本", style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
+                        Text(
+                            text = BuildConfig.VERSION_NAME,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+
+            item(key = "sec_history") {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "观看记录",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (history.isNotEmpty()) {
+                        Text(
+                            text = "清空",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = Rose,
+                            modifier = Modifier.clickable { confirmClearHistory = true }
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.height(6.dp))
+                MineCard {
+                    if (history.isEmpty()) {
+                        Text(
+                            text = "暂无观看记录",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(14.dp)
+                        )
+                    } else {
+                        history.forEachIndexed { idx, entry ->
+                            if (idx > 0) {
+                                HorizontalDivider(color = SubtleBorder, modifier = Modifier.padding(horizontal = 14.dp))
+                            }
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onOpenDetail(entry.film) }
+                                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text(
+                                    text = entry.film.title,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "${entry.film.code} · ${PlayerPreferences.clock(entry.seconds)}",
+                                    fontSize = 12.sp,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showRatePicker) {
+        AlertDialog(
+            onDismissRequest = { showRatePicker = false },
+            title = { Text("默认倍速") },
+            text = {
+                Column {
+                    PlayerPreferences.rates.forEach { option ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    library.setPlayerRate(option)
+                                    showRatePicker = false
+                                }
+                                .padding(vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            RadioButton(
+                                selected = option == rate,
+                                onClick = {
+                                    library.setPlayerRate(option)
+                                    showRatePicker = false
+                                },
+                                colors = RadioButtonDefaults.colors(selectedColor = Rose)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(PlayerPreferences.rateLabel(option))
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showRatePicker = false }) { Text("关闭") }
+            }
+        )
+    }
+
+    if (showScriptPicker) {
+        AlertDialog(
+            onDismissRequest = { showScriptPicker = false },
+            title = { Text("搜索用字") },
+            text = {
+                Column {
+                    SearchScript.entries.forEach { mode ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    library.setSearchScript(mode)
+                                    showScriptPicker = false
+                                }
+                                .padding(vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            RadioButton(
+                                selected = mode == searchScript,
+                                onClick = {
+                                    library.setSearchScript(mode)
+                                    showScriptPicker = false
+                                },
+                                colors = RadioButtonDefaults.colors(selectedColor = Rose)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(mode.title)
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showScriptPicker = false }) { Text("关闭") }
+            }
+        )
+    }
+
+    if (confirmClearHistory) {
+        AlertDialog(
+            onDismissRequest = { confirmClearHistory = false },
+            title = { Text("清空本机观看记录？") },
+            text = { Text("仅清空本机观看记录，不会影响收藏内容。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    library.clearHistory()
+                    confirmClearHistory = false
+                }) {
+                    Text("清空观看记录", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmClearHistory = false }) { Text("取消") }
+            }
+        )
+    }
+
+    if (confirmClearCache) {
+        AlertDialog(
+            onDismissRequest = { confirmClearCache = false },
+            title = { Text("清理图片与首页缓存？") },
+            text = { Text("仅清理封面图片与首页缓存，不会影响收藏和观看记录。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmClearCache = false
+                    coroutineScope.launch {
+                        CoverCache.clearAllCaches()
+                        cacheBytes = CoverCache.cacheSizeBytes()
+                    }
+                }) {
+                    Text("清理缓存", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmClearCache = false }) { Text("取消") }
+            }
+        )
+    }
+}
+
+@Composable
+private fun MineSectionHeader(title: String) {
+    Text(
+        text = title,
+        style = MaterialTheme.typography.labelLarge,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.padding(start = 4.dp, bottom = 6.dp)
+    )
+}
+
+@Composable
+private fun MineCard(content: @Composable () -> Unit) {
+    Surface(
+        color = InkCard,
+        shape = RoundedCornerShape(14.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column { content() }
+    }
+}
+
+@Composable
+private fun MineNavRow(label: String, value: String, onClick: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(text = label, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
+        Text(
+            text = value,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        Spacer(modifier = Modifier.width(6.dp))
+        Icon(
+            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(18.dp)
+        )
+    }
+}
+
+@Composable
+private fun MineSwitchRow(
+    label: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onCheckedChange(!checked) }
+            .padding(horizontal = 14.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(text = label, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            colors = SwitchDefaults.colors(checkedTrackColor = Rose, checkedThumbColor = Color.White)
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun DomainSettingsScreen(onBack: () -> Unit) {
+    val activeHost by Site.activeHostFlow.collectAsState()
+    val selectionMode by Site.selectionModeFlow.collectAsState()
+    val officialDomains by Site.officialDomainsFlow.collectAsState()
+    val customDomains by Site.customDomainsFlow.collectAsState()
+    val probeResults by DomainAutoSelector.probeResults.collectAsState()
+    val isProbing by DomainAutoSelector.isProbing.collectAsState()
+    val probeNotice by DomainAutoSelector.notice.collectAsState()
+    val scope = rememberCoroutineScope()
+
+    var showingAdd by remember { mutableStateOf(false) }
+    var showingDirectory by remember { mutableStateOf(false) }
+    var isRefreshingDirectory by remember { mutableStateOf(false) }
+    var domainInput by remember { mutableStateOf("") }
+    var statusMessage by remember { mutableStateOf<String?>(null) }
+    var errorMessage by remember { mutableStateOf<String?>(null) }
+
+    fun refreshOfficialAddresses() {
+        if (isRefreshingDirectory) return
+        errorMessage = null
+        statusMessage = "正在从官方发布页刷新地址..."
+        isRefreshingDirectory = true
+        scope.launch {
+            try {
+                when (val result = DomainProbe.fetchOfficialDomainsDetailed()) {
+                    is DirectoryFetchResult.Success -> {
+                        DomainAutoSelector.onOfficialDomainsUpdated(result.domains)
+                        statusMessage = "已同步 ${result.domains.size} 个官方地址，正在测速"
+                    }
+                    DirectoryFetchResult.VerificationRequired -> {
+                        statusMessage = "发布页需要人机验证，请完成验证后自动同步"
+                        showingDirectory = true
+                    }
+                    DirectoryFetchResult.Failed -> {
+                        statusMessage = null
+                        errorMessage = "刷新官方地址失败，请检查网络后重试。"
+                    }
+                }
+            } finally {
+                isRefreshingDirectory = false
+            }
+        }
+    }
+
+    val officialHostSet = remember(officialDomains) { officialDomains.map { it.host }.toSet() }
+    val fastestHost = remember(officialDomains, probeResults) {
+        DomainProbe.selectFastestAvailable(
+            officialDomains.map { it.host },
+            probeResults
+        )
+    }
+
+    Scaffold(
+        containerColor = Ink,
+        topBar = {
+            TopAppBar(
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = Ink),
+                navigationIcon = {
+                    IconButton(onClick = onBack) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
+                    }
+                },
+                title = { Text("站点域名", fontWeight = FontWeight.SemiBold) },
+                actions = {
+                    IconButton(onClick = {
+                        errorMessage = null
+                        domainInput = ""
+                        showingAdd = true
+                    }) {
+                        Icon(Icons.Default.Add, contentDescription = "添加自定义地址")
+                    }
+                }
+            )
+        }
+    ) { innerPadding ->
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding),
+            contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            item(key = "selection_mode_section") {
+                MineSectionHeader("选择模式")
+                MineCard {
+                    MineSwitchRow(
+                        label = "自动选择最快地址",
+                        checked = selectionMode == DomainSelectionMode.AUTO,
+                        onCheckedChange = { enableAuto ->
+                            errorMessage = null
+                            if (enableAuto) {
+                                if (officialDomains.isEmpty()) {
+                                    Site.enableAutoMode()
+                                    refreshOfficialAddresses()
+                                } else {
+                                    DomainAutoSelector.enableAutoAndProbe()
+                                    statusMessage = "已开启自动选择，正在测速选出当前网络最快官方地址"
+                                }
+                            } else {
+                                DomainAutoSelector.selectManual(activeHost)
+                                statusMessage = "已锁定当前地址 $activeHost（手动模式，不再自动切换）"
+                            }
+                        }
+                    )
+                }
+                Text(
+                    text = if (selectionMode == DomainSelectionMode.AUTO) {
+                        "当前为自动模式：按当前网络测速结果选择可正常访问且延迟最低的官方地址；手动点击任意域名将切为手动模式。"
+                    } else {
+                        "当前为手动模式：永久保留你的选择（$activeHost），重启或刷新官方地址均不会自动切换。"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 6.dp, start = 4.dp, end = 4.dp)
+                )
+            }
+
+            item(key = "official_domains_section") {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 4.dp, bottom = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "官方地址",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (isRefreshingDirectory) {
+                        CircularProgressIndicator(
+                            color = Rose,
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(14.dp)
+                        )
+                    } else {
+                        Text(
+                            text = "刷新地址",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = Rose,
+                            modifier = Modifier
+                                .clickable { refreshOfficialAddresses() }
+                                .padding(horizontal = 8.dp, vertical = 2.dp)
+                        )
+                    }
+                    if (officialDomains.isNotEmpty()) {
+                        Spacer(modifier = Modifier.width(6.dp))
+                        if (isProbing) {
+                            CircularProgressIndicator(
+                                color = Rose,
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.size(14.dp)
+                            )
+                        } else {
+                            Text(
+                                text = "重新测速",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = Rose,
+                                modifier = Modifier
+                                    .clickable {
+                                        errorMessage = null
+                                        statusMessage = null
+                                        DomainAutoSelector.reprobeNow()
+                                    }
+                                    .padding(horizontal = 8.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+                }
+
+                MineCard {
+                    if (officialDomains.isEmpty()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { refreshOfficialAddresses() }
+                                .padding(horizontal = 14.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Public,
+                                contentDescription = null,
+                                tint = Rose,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "从 getav.info 获取官方地址",
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = Color.White
+                                )
+                                Text(
+                                    text = "动态读取发布页 Official domains 区域并自动测速",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    } else {
+                        officialDomains.forEachIndexed { idx, domain ->
+                            if (idx > 0) {
+                                HorizontalDivider(color = SubtleBorder, modifier = Modifier.padding(horizontal = 14.dp))
+                            }
+                            val isActive = domain.host == activeHost
+                            val probe = probeResults[domain.host]
+                            val isFastest = fastestHost == domain.host
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        DomainAutoSelector.selectManual(domain.host)
+                                        errorMessage = null
+                                        statusMessage = "已手动选择 ${domain.host}，后续不再自动切换"
+                                    }
+                                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = domain.host,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                if (domain.label.isNotEmpty()) {
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = domain.label,
+                                        fontSize = 11.sp,
+                                        color = Color.White.copy(alpha = 0.78f),
+                                        modifier = Modifier
+                                            .clip(CircleShape)
+                                            .background(Color.White.copy(alpha = 0.10f))
+                                            .padding(horizontal = 7.dp, vertical = 2.dp)
+                                    )
+                                }
+                                if (isActive) {
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = if (selectionMode == DomainSelectionMode.AUTO) "自动" else "手动",
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = Rose,
+                                        modifier = Modifier
+                                            .clip(CircleShape)
+                                            .background(Rose.copy(alpha = 0.16f))
+                                            .padding(horizontal = 7.dp, vertical = 2.dp)
+                                    )
+                                }
+                                Spacer(modifier = Modifier.weight(1f))
+                                ProbeStatusBadge(
+                                    probe = probe,
+                                    isProbing = isProbing,
+                                    isFastest = isFastest
+                                )
+                                if (isActive) {
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Icon(
+                                        imageVector = Icons.Default.Check,
+                                        contentDescription = "当前生效",
+                                        tint = Rose,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                if (!probeNotice.isNullOrEmpty()) {
+                    Text(
+                        text = probeNotice.orEmpty(),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color(0xFFFFB74D),
+                        modifier = Modifier.padding(top = 6.dp, start = 4.dp, end = 4.dp)
+                    )
+                }
+                if (!statusMessage.isNullOrEmpty()) {
+                    Text(
+                        text = statusMessage.orEmpty(),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Rose,
+                        modifier = Modifier.padding(top = 6.dp, start = 4.dp, end = 4.dp)
+                    )
+                }
+            }
+
+            item(key = "custom_domains_section") {
+                MineSectionHeader("自定义地址")
+                MineCard {
+                    val displayedCustom = customDomains.filterNot { it in officialHostSet && it != activeHost }
+                    displayedCustom.forEachIndexed { idx, host ->
+                        if (idx > 0) {
+                            HorizontalDivider(color = SubtleBorder, modifier = Modifier.padding(horizontal = 14.dp))
+                        }
+                        val isActive = host == activeHost
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    DomainAutoSelector.selectManual(host)
+                                    errorMessage = null
+                                    statusMessage = "已手动切换为自定义地址 $host"
+                                }
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = host,
+                                style = MaterialTheme.typography.bodyLarge,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+                            if (isActive) {
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = "手动",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = Rose,
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .background(Rose.copy(alpha = 0.16f))
+                                        .padding(horizontal = 7.dp, vertical = 2.dp)
+                                )
+                            }
+                            Spacer(modifier = Modifier.weight(1f))
+                            if (isActive) {
+                                Icon(
+                                    imageVector = Icons.Default.Check,
+                                    contentDescription = "当前生效",
+                                    tint = Rose,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                            IconButton(
+                                onClick = {
+                                    when (Site.removeCustom(host)) {
+                                        DomainRemoveResult.Removed -> {
+                                            errorMessage = null
+                                            statusMessage = "已删除自定义地址 $host"
+                                        }
+                                        DomainRemoveResult.BlockedActiveManual -> {
+                                            errorMessage = "当前正手动使用 $host，请先选择其他地址或开启自动选择后再删除。"
+                                        }
+                                        DomainRemoveResult.NotFound -> Unit
+                                    }
+                                },
+                                modifier = Modifier.size(34.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.DeleteOutline,
+                                    contentDescription = "删除自定义地址",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                    }
+                    if (displayedCustom.isNotEmpty()) {
+                        HorizontalDivider(color = SubtleBorder, modifier = Modifier.padding(horizontal = 14.dp))
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                errorMessage = null
+                                domainInput = ""
+                                showingAdd = true
+                            }
+                            .padding(horizontal = 14.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.AddCircleOutline,
+                            contentDescription = null,
+                            tint = Rose,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Text("添加自定义地址", style = MaterialTheme.typography.bodyLarge, color = Rose)
+                    }
+                }
+                if (!errorMessage.isNullOrEmpty()) {
+                    Text(
+                        text = errorMessage.orEmpty(),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.padding(top = 6.dp, start = 4.dp, end = 4.dp)
+                    )
+                }
+            }
+        }
+    }
+
+    if (showingDirectory) {
+        DomainDirectoryOverlay(
+            onDismiss = { showingDirectory = false },
+            onOfficialDomainsSynced = { domains ->
+                DomainAutoSelector.onOfficialDomainsUpdated(domains)
+                showingDirectory = false
+                statusMessage = "已同步 ${domains.size} 个官方地址，正在测速"
+                errorMessage = null
+            },
+            onManualSelectDomain = { host ->
+                DomainAutoSelector.selectManual(host)
+                showingDirectory = false
+                statusMessage = "已手动选择 $host，后续不再自动切换"
+                errorMessage = null
+            }
+        )
+    }
+
+    if (showingAdd) {
+        AlertDialog(
+            onDismissRequest = { showingAdd = false },
+            title = { Text("添加自定义地址") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "输入站点域名或完整网址，仅添加到自定义列表，不会改变当前选择模式。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedTextField(
+                        value = domainInput,
+                        onValueChange = { domainInput = it },
+                        singleLine = true,
+                        placeholder = { Text("例如 getav.live") }
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    when (val res = Site.addCustom(domainInput)) {
+                        is DomainAddResult.Added -> {
+                            domainInput = ""
+                            errorMessage = null
+                            statusMessage = "已添加自定义地址 ${res.host}（点击可手动切换）"
+                        }
+                        is DomainAddResult.Duplicate -> {
+                            errorMessage = "自定义地址「${res.host}」已在列表中。"
+                        }
+                        DomainAddResult.Invalid -> {
+                            errorMessage = "请输入有效的域名，例如 getav.live。"
+                        }
+                    }
+                    showingAdd = false
+                }) {
+                    Text("添加")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showingAdd = false }) { Text("取消") }
+            }
+        )
+    }
+}
+
+@Composable
+private fun ProbeStatusBadge(
+    probe: DomainProbeResult?,
+    isProbing: Boolean,
+    isFastest: Boolean
+) {
+    when {
+        probe == null && isProbing -> {
+            Text(
+                text = "测速中",
+                fontSize = 11.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        probe == null -> Unit
+        probe.status == DomainProbeStatus.AVAILABLE -> {
+            val text = probe.latencyMs?.let { "${it}ms" } ?: "可访问"
+            Text(
+                text = if (isFastest) "$text · 最快" else text,
+                fontSize = 12.sp,
+                fontFamily = FontFamily.Monospace,
+                fontWeight = if (isFastest) FontWeight.SemiBold else FontWeight.Normal,
+                color = if (isFastest) Color(0xFF4CAF50) else Color(0xFF81C784)
+            )
+        }
+        probe.status == DomainProbeStatus.VERIFICATION_REQUIRED -> {
+            Text(
+                text = "需要验证",
+                fontSize = 11.sp,
+                color = Color(0xFFFFB74D)
+            )
+        }
+        probe.status == DomainProbeStatus.INVALID_PAGE -> {
+            Text(
+                text = "页面异常",
+                fontSize = 11.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        probe.status == DomainProbeStatus.UNREACHABLE -> {
+            Text(
+                text = "连接失败",
+                fontSize = 11.sp,
+                color = MaterialTheme.colorScheme.error.copy(alpha = 0.85f)
+            )
+        }
+    }
+}

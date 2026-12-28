@@ -1,0 +1,323 @@
+package io.github.tanzhenglian.getav.android.ui.screens
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Explore
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.outlined.Explore
+import androidx.compose.material.icons.outlined.FavoriteBorder
+import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.outlined.Person
+import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material3.Icon
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import io.github.tanzhenglian.getav.android.data.DomainAutoSelector
+import io.github.tanzhenglian.getav.android.data.FilmLibrary
+import io.github.tanzhenglian.getav.android.data.SearchScriptHelper
+import io.github.tanzhenglian.getav.android.data.Site
+import io.github.tanzhenglian.getav.android.model.CatalogLink
+import io.github.tanzhenglian.getav.android.model.CatalogPage
+import io.github.tanzhenglian.getav.android.model.Film
+import io.github.tanzhenglian.getav.android.ui.theme.Ink
+import io.github.tanzhenglian.getav.android.ui.theme.InkSurface
+import io.github.tanzhenglian.getav.android.ui.theme.Rose
+import io.github.tanzhenglian.getav.android.web.CatalogSession
+
+private enum class AppTab(
+    val title: String,
+    val selectedIcon: ImageVector,
+    val unselectedIcon: ImageVector
+) {
+    HOME("首页", Icons.Filled.Home, Icons.Outlined.Home),
+    DISCOVER("发现", Icons.Filled.Explore, Icons.Outlined.Explore),
+    FAVORITES("收藏", Icons.Filled.Favorite, Icons.Outlined.FavoriteBorder),
+    MINE("我的", Icons.Filled.Person, Icons.Outlined.Person),
+    SEARCH("搜索", Icons.Filled.Search, Icons.Outlined.Search)
+}
+
+private sealed class AppRoute {
+    data class Detail(val film: Film) : AppRoute()
+    data class Collection(val link: CatalogLink) : AppRoute()
+    data class Directory(val link: CatalogLink, val page: CatalogPage) : AppRoute()
+    data object DomainSettings : AppRoute()
+}
+
+@Composable
+fun GetAVAppRoot(
+    homeCatalog: CatalogSession,
+    library: FilmLibrary
+) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val activeHost by Site.activeHostFlow.collectAsState()
+    val searchScript by library.searchScript.collectAsState()
+
+    var currentTab by remember { mutableStateOf(AppTab.HOME) }
+    var homeReselectNonce by remember { mutableLongStateOf(0L) }
+    var activePreviewId by remember { mutableStateOf<String?>(null) }
+
+    var searchQuery by remember { mutableStateOf("") }
+    var submittedSearch by remember { mutableStateOf<SubmittedSearchState?>(null) }
+
+    val homeStack = remember { mutableStateListOf<AppRoute>() }
+    val discoverStack = remember { mutableStateListOf<AppRoute>() }
+    val favoritesStack = remember { mutableStateListOf<AppRoute>() }
+    val mineStack = remember { mutableStateListOf<AppRoute>() }
+    val searchStack = remember { mutableStateListOf<AppRoute>() }
+
+    fun stackFor(tab: AppTab) = when (tab) {
+        AppTab.HOME -> homeStack
+        AppTab.DISCOVER -> discoverStack
+        AppTab.FAVORITES -> favoritesStack
+        AppTab.MINE -> mineStack
+        AppTab.SEARCH -> searchStack
+    }
+
+    val currentStack = stackFor(currentTab)
+    val topRoute = currentStack.lastOrNull()
+    val showBottomBar = topRoute == null
+
+    fun push(route: AppRoute) {
+        activePreviewId = null
+        currentStack.add(route)
+    }
+
+    fun pop() {
+        activePreviewId = null
+        if (currentStack.isNotEmpty()) {
+            currentStack.removeAt(currentStack.lastIndex)
+        }
+    }
+
+    fun performSearch(raw: String) {
+        val keyword = raw.trim()
+        if (keyword.isEmpty()) return
+        searchQuery = keyword
+        val (first, fallback) = SearchScriptHelper.terms(searchScript, keyword)
+        submittedSearch?.session?.destroy()
+        val session = CatalogSession(
+            context = context.applicationContext,
+            url = homeCatalog.searchUrl(first),
+            page = CatalogPage.LISTING,
+            fallbackSearchUrl = fallback?.let { homeCatalog.searchUrl(it) }
+        )
+        submittedSearch = SubmittedSearchState(keyword = keyword, session = session)
+        library.recordSearch(keyword)
+    }
+
+    val canApplyStartupAutoSwitch by rememberUpdatedState(
+        currentTab == AppTab.HOME && topRoute == null && submittedSearch == null
+    )
+
+    // 启动选址：仅在 AUTO 模式且用户尚未进入详情/搜索/二级页时测速并选择最快可用官方地址
+    LaunchedEffect(Unit) {
+        DomainAutoSelector.probeAtStartupIfAuto(canApplyNow = { canApplyStartupAutoSwitch })
+    }
+
+    // 切换主站域名时重建首页会话并清理其它 Tab 二级栈（保留“我的”页及域名设置页）
+    LaunchedEffect(activeHost) {
+        val targetHome = Site.homeUrl
+        if (homeCatalog.entryUrl != targetHome) {
+            submittedSearch?.session?.destroy()
+            submittedSearch = null
+            homeStack.clear()
+            discoverStack.clear()
+            favoritesStack.clear()
+            searchStack.clear()
+            homeCatalog.switchHomeDomain(targetHome)
+        }
+    }
+
+    LaunchedEffect(searchQuery) {
+        if (searchQuery.trim().isEmpty()) {
+            submittedSearch?.session?.destroy()
+            submittedSearch = null
+        }
+    }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE) {
+                activePreviewId = null
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            submittedSearch?.session?.destroy()
+        }
+    }
+
+    BackHandler(enabled = currentStack.isNotEmpty() || currentTab != AppTab.HOME) {
+        if (currentStack.isNotEmpty()) {
+            pop()
+        } else {
+            currentTab = AppTab.HOME
+        }
+    }
+
+    Scaffold(
+        containerColor = Ink,
+        bottomBar = {
+            if (showBottomBar) {
+                NavigationBar(
+                    containerColor = InkSurface,
+                    contentColor = Color.White
+                ) {
+                    AppTab.entries.forEach { tab ->
+                        val selected = currentTab == tab
+                        NavigationBarItem(
+                            selected = selected,
+                            onClick = {
+                                activePreviewId = null
+                                if (currentTab == tab) {
+                                    if (tab == AppTab.HOME) {
+                                        homeReselectNonce++
+                                    }
+                                } else {
+                                    currentTab = tab
+                                }
+                            },
+                            icon = {
+                                Icon(
+                                    imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
+                                    contentDescription = tab.title
+                                )
+                            },
+                            label = { Text(tab.title) },
+                            colors = NavigationBarItemDefaults.colors(
+                                selectedIconColor = Rose,
+                                selectedTextColor = Rose,
+                                indicatorColor = Rose.copy(alpha = 0.16f),
+                                unselectedIconColor = Color.White.copy(alpha = 0.65f),
+                                unselectedTextColor = Color.White.copy(alpha = 0.65f)
+                            )
+                        )
+                    }
+                }
+            }
+        }
+    ) { innerPadding ->
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(bottom = innerPadding.calculateBottomPadding())
+        ) {
+            when (val route = topRoute) {
+                is AppRoute.Detail -> {
+                    key(route.film.id) {
+                        FilmDetailScreen(
+                            originalFilm = route.film,
+                            library = library,
+                            onBack = ::pop,
+                            onOpenDetail = { push(AppRoute.Detail(it)) },
+                            onOpenCollection = { push(AppRoute.Collection(it)) }
+                        )
+                    }
+                }
+                is AppRoute.Collection -> {
+                    key(route.link.id) {
+                        RemoteListingScreen(
+                            link = route.link,
+                            library = library,
+                            activePreviewId = activePreviewId,
+                            onTogglePreview = { activePreviewId = it },
+                            onBack = ::pop,
+                            onOpenDetail = { push(AppRoute.Detail(it)) }
+                        )
+                    }
+                }
+                is AppRoute.Directory -> {
+                    key(route.link.id, route.page) {
+                        DirectoryScreen(
+                            link = route.link,
+                            page = route.page,
+                            library = library,
+                            onBack = ::pop,
+                            onOpenCollection = { push(AppRoute.Collection(it)) }
+                        )
+                    }
+                }
+                AppRoute.DomainSettings -> {
+                    DomainSettingsScreen(onBack = ::pop)
+                }
+                null -> {
+                    when (currentTab) {
+                        AppTab.HOME -> HomeScreen(
+                            catalog = homeCatalog,
+                            library = library,
+                            reselectNonce = homeReselectNonce,
+                            onConsumeReselect = { homeReselectNonce = 0L },
+                            activePreviewId = activePreviewId,
+                            onTogglePreview = { activePreviewId = it },
+                            onOpenDetail = { push(AppRoute.Detail(it)) }
+                        )
+                        AppTab.DISCOVER -> DiscoverScreen(
+                            catalog = homeCatalog,
+                            onOpenCollection = { push(AppRoute.Collection(it)) },
+                            onOpenDirectory = { link, page -> push(AppRoute.Directory(link, page)) },
+                            onOpenVerification = {
+                                currentTab = AppTab.HOME
+                                homeCatalog.openSiteVerification()
+                            }
+                        )
+                        AppTab.FAVORITES -> FavoritesScreen(
+                            library = library,
+                            activePreviewId = activePreviewId,
+                            onTogglePreview = { activePreviewId = it },
+                            onOpenDetail = { push(AppRoute.Detail(it)) }
+                        )
+                        AppTab.MINE -> MineScreen(
+                            library = library,
+                            onOpenDomainSettings = { push(AppRoute.DomainSettings) },
+                            onOpenDetail = { push(AppRoute.Detail(it)) }
+                        )
+                        AppTab.SEARCH -> SearchScreen(
+                            homeCatalog = homeCatalog,
+                            library = library,
+                            query = searchQuery,
+                            submitted = submittedSearch,
+                            activePreviewId = activePreviewId,
+                            onQueryChange = { searchQuery = it },
+                            onSubmitSearch = ::performSearch,
+                            onTogglePreview = { activePreviewId = it },
+                            onOpenDetail = { push(AppRoute.Detail(it)) }
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
