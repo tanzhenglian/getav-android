@@ -57,7 +57,6 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
@@ -156,12 +155,11 @@ fun HomeScreen(
                 title = {
                     Text(
                         text = buildAnnotatedString {
-                            withStyle(SpanStyle(color = Color.White)) { append("Get") }
-                            withStyle(SpanStyle(color = Rose)) { append("AV") }
+                            withStyle(SpanStyle(color = Color.White)) { append("做饭") }
+                            withStyle(SpanStyle(color = Rose)) { append("天堂") }
                         },
-                        fontSize = 23.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        fontStyle = FontStyle.Italic
+                        fontSize = 22.sp,
+                        fontWeight = FontWeight.ExtraBold
                     )
                 },
                 actions = {
