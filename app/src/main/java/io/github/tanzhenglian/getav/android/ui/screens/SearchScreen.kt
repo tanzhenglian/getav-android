@@ -61,6 +61,7 @@ import io.github.tanzhenglian.getav.android.data.SearchScriptHelper
 import io.github.tanzhenglian.getav.android.model.Film
 import io.github.tanzhenglian.getav.android.ui.components.EmptyStateView
 import io.github.tanzhenglian.getav.android.ui.components.FilmTile
+import io.github.tanzhenglian.getav.android.ui.components.ListingFilterContext
 import io.github.tanzhenglian.getav.android.ui.components.ListingOptionsButton
 import io.github.tanzhenglian.getav.android.ui.theme.Ink
 import io.github.tanzhenglian.getav.android.ui.theme.InkCard
@@ -147,11 +148,14 @@ fun SearchScreen(
                 title = { Text("搜索", fontWeight = FontWeight.Bold) },
                 actions = {
                     if (activeResults != null) {
+                        val currentUrl by activeResults.currentListingUrl.collectAsState()
+                        val hasFilterBar = ListingFilterContext.resolve(currentUrl) != null
                         ListingOptionsButton(
                             controls = controlsState?.value,
                             currentPage = visiblePage,
                             onSort = { activeResults.sort(it) },
-                            onJump = { activeResults.jump(it) }
+                            onJump = { activeResults.jump(it) },
+                            showSorts = !hasFilterBar
                         )
                     }
                 }

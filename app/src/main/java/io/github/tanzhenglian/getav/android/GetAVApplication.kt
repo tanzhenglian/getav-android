@@ -2,6 +2,7 @@ package io.github.tanzhenglian.getav.android
 
 import android.app.Application
 import android.webkit.WebView
+import io.github.tanzhenglian.getav.android.data.ActorDirectoryCache
 import io.github.tanzhenglian.getav.android.data.CoverCache
 import io.github.tanzhenglian.getav.android.data.FilmLibrary
 import io.github.tanzhenglian.getav.android.data.HomeSnapshot
@@ -23,6 +24,7 @@ class GetAVApplication : Application() {
         }
         Site.init(this)
         HomeSnapshot.init(this)
+        ActorDirectoryCache.init(this)
         CoverCache.init(this)
         ScriptAssets.init(this)
         filmLibrary = FilmLibrary(this)

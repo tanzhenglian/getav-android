@@ -70,13 +70,12 @@
   };
 
   const hasSiteContent = !!d.querySelector(
-    'a[href*="/videos/"], .thumbnail, [data-video-id], video, #player, [data-player], .plyr, media-player, [data-media-player], .vds-video-layout'
+    'a[href*="/videos/"], .thumbnail, [data-video-id], video, #player, [data-player], .plyr, media-player, [data-media-player], .vds-video-layout, main a[href*="/stars/"], main a[href*="/genres/"], main a[href*="/studios/"], main a[href*="/series/"], main a[href*="/codes/"], main a[href*="/directors/"]'
   );
   const challengeSelectors = [
     "#challenge-stage", "#challenge-running", "#challenge-form", "#turnstile-wrapper",
     '[id^="cf-chl"]', '[class*="cf-chl"]', 'input[name="cf-turnstile-response"]', ".cf-turnstile",
-    'iframe[src*="challenges.cloudflare.com"]', 'script[src*="/cdn-cgi/challenge-platform/"]',
-    'script[src*="challenges.cloudflare.com"]', 'meta[http-equiv="refresh" i][content*="__cf_chl"]'
+    'iframe[src*="challenges.cloudflare.com"]', 'meta[http-equiv="refresh" i][content*="__cf_chl"]'
   ].join(",");
   const challengeTitle = /^(?:just a moment|attention required|one more step|请稍候|請稍候|安全验证|安全驗證|正在进行安全验证|正在進行安全驗證)/i;
   const challengeCopy = /正在进行安全验证|正在進行安全驗證|验证您是真人|驗證您是真人|确认您是真人|確認您是真人|verify you are human|performing security verification|checking if the site connection is secure|checking your browser|enable javascript and cookies to continue|needs to review the security of your connection/i;
@@ -116,7 +115,7 @@
         if (isInert && el.closest("[x-show]") && !el.matches("#challenge-running, dialog[open]")) return false;
         const text = compact(el.textContent);
         if (/搜番号|热门搜索|按 ESC 关闭/i.test(text)) return false;
-        return visible(el) && /\b18\b|age verification|年满18|年龄验证|年齡驗證|verify you are human|安全验证|安全驗證/i.test(text);
+        return visible(el) && /(?:年满|年滿|满|滿|over|aged?)\s*(?:18|21)|(?:18|21)\s*(?:岁|歲|\+)|age verification|年龄验证|年齡驗證|verify you are human|安全验证|安全驗證/i.test(text);
       })) {
     return JSON.stringify({films: [], gate: true, gateRect: measureGateRect()});
   }

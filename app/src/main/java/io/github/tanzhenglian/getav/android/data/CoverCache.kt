@@ -119,7 +119,8 @@ object CoverCache {
     suspend fun cacheSizeBytes(): Long = withContext(Dispatchers.IO) {
         val imageBytes = if (::cacheDir.isInitialized) directorySize(cacheDir) else 0L
         val snapshotBytes = HomeSnapshot.fileSizeBytes()
-        imageBytes + snapshotBytes
+        val actorBytes = ActorDirectoryCache.fileSizeBytes()
+        imageBytes + snapshotBytes + actorBytes
     }
 
     suspend fun clearAllCaches() = withContext(Dispatchers.IO) {
@@ -129,6 +130,8 @@ object CoverCache {
             imageLoader.diskCache?.clear()
         }
         HomeSnapshot.clear()
+        ActorDirectoryCache.clear()
+        ActorsDirectoryStore.clearMemoryCache()
     }
 
     private fun directorySize(dir: File): Long {

@@ -100,14 +100,6 @@ fun CatalogSurface(
     }
 
     Box(modifier = Modifier.fillMaxSize().background(Ink)) {
-        // 锚点首页 WebView 置于不透明底层，保持正常可见态避免 Chromium 节流，且被前景 Ink 完整遮挡无残影
-        if (catalog.isRecommendationFeed && !showingSite) {
-            WebViewContainer(
-                webView = catalog.webView,
-                modifier = Modifier.fillMaxSize()
-            )
-        }
-
         Box(modifier = Modifier.fillMaxSize().background(Ink)) {
             when {
                 state == CatalogState.Website && !hasPreviousRecommendations -> {
@@ -234,9 +226,12 @@ fun ListingOptionsButton(
     controls: ListingControls?,
     currentPage: Int,
     onSort: (CatalogLink) -> Unit,
-    onJump: (Int) -> Unit
+    onJump: (Int) -> Unit,
+    showSorts: Boolean = true
 ) {
-    if (controls == null || (controls.sorts.isEmpty() && controls.pageURL == null)) return
+    val hasSorts = showSorts && controls?.sorts?.isNotEmpty() == true
+    val hasJump = controls?.pageURL != null
+    if (controls == null || (!hasSorts && !hasJump)) return
 
     var menuExpanded by remember { mutableStateOf(false) }
     var showingJump by remember { mutableStateOf(false) }
@@ -250,7 +245,7 @@ fun ListingOptionsButton(
             expanded = menuExpanded,
             onDismissRequest = { menuExpanded = false }
         ) {
-            if (controls.sorts.isNotEmpty()) {
+            if (hasSorts) {
                 DropdownMenuItem(
                     text = {
                         Text(
@@ -276,10 +271,10 @@ fun ListingOptionsButton(
                     )
                 }
             }
-            if (controls.sorts.isNotEmpty() && controls.pageURL != null) {
+            if (hasSorts && hasJump) {
                 HorizontalDivider()
             }
-            if (controls.pageURL != null) {
+            if (hasJump) {
                 DropdownMenuItem(
                     text = { Text("跳至页码（当前第 $currentPage 页）") },
                     leadingIcon = { Icon(Icons.Default.Tag, contentDescription = null) },

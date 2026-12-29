@@ -17,6 +17,7 @@ import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
@@ -37,6 +38,8 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import okhttp3.ConnectionPool
+import okhttp3.Dispatcher
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
@@ -277,9 +280,31 @@ class MediaPlaybackSession(
             .setInitialBitrateEstimate(25_000_000L)
             .build()
 
+        val loadControl = if (excerptLengthSec == null) {
+            DefaultLoadControl.Builder()
+                .setBufferDurationsMs(
+                    20_000,
+                    60_000,
+                    1_500,
+                    3_000
+                )
+                .setBackBuffer(15_000, true)
+                .build()
+        } else {
+            DefaultLoadControl.Builder()
+                .setBufferDurationsMs(
+                    4_000,
+                    12_000,
+                    1_000,
+                    2_000
+                )
+                .build()
+        }
+
         player = ExoPlayer.Builder(appContext)
             .setTrackSelector(trackSelector)
             .setBandwidthMeter(bandwidthMeter)
+            .setLoadControl(loadControl)
             .build()
 
         player.addListener(object : Player.Listener {
@@ -475,19 +500,21 @@ class MediaPlaybackSession(
     }
 
     override fun onNavigationCommitted(url: String?) {
+        if (url == "about:blank") return
         if (_mode.value == PlaybackMode.WebPlayer) {
             scope.launch { evaluateJsString("window.__getavAllowAudio = true;") }
-        } else if (_mode.value == PlaybackMode.Loading) {
+        } else if (_mode.value == PlaybackMode.Loading && source == null) {
             startResolving()
         }
     }
 
     override fun onNavigationFinished(url: String?) {
+        if (url == "about:blank") return
         if (_mode.value == PlaybackMode.WebPlayer) {
             scope.launch {
                 evaluateJsString("window.__getavAllowAudio = true; document.querySelectorAll('video,audio').forEach(function(e){e.muted=false;});")
             }
-        } else if (_mode.value == PlaybackMode.Loading) {
+        } else if (_mode.value == PlaybackMode.Loading && source == null) {
             startResolving()
         }
     }
@@ -646,13 +673,17 @@ class MediaPlaybackSession(
     private fun attachMediaSource(filmSource: FilmSource) {
         timeoutJob?.cancel()
         source = filmSource
-        stopLoading()
-        scope.launch {
-            evaluateJsString("document.querySelectorAll('video,audio').forEach(function(e){e.pause();e.removeAttribute('src');e.load();});")
-        }
+        // 切入原生 ExoPlayer 后立即卸载隐藏 WebView 到 about:blank，彻底终止网页端播放器与广告抢带宽
+        unloadToBlank()
 
         _status.value = "正在缓冲"
+        val dispatcher = Dispatcher().apply {
+            maxRequests = 32
+            maxRequestsPerHost = 12
+        }
         val okHttp = OkHttpClient.Builder()
+            .dispatcher(dispatcher)
+            .connectionPool(ConnectionPool(10, 5, TimeUnit.MINUTES))
             .connectTimeout(20, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
             .followRedirects(true)

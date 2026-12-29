@@ -83,7 +83,8 @@ class CatalogSession(
     context: Context,
     url: String = Site.homeUrl,
     val page: CatalogPage = CatalogPage.LISTING,
-    private var fallbackSearchUrl: String? = null
+    private var fallbackSearchUrl: String? = null,
+    private val preferDirectWebView: Boolean = false
 ) : WebSession(
     appContext = context.applicationContext,
     entryUrl = url,
@@ -146,6 +147,9 @@ class CatalogSession(
 
     private val _isRetrying = MutableStateFlow(false)
     val isRetrying: StateFlow<Boolean> = _isRetrying.asStateFlow()
+
+    private val _currentListingUrl = MutableStateFlow(url)
+    val currentListingUrl: StateFlow<String> = _currentListingUrl.asStateFlow()
 
     @Volatile
     var deferHomeReplacement: Boolean = false
@@ -333,10 +337,20 @@ class CatalogSession(
         replaceListing(updatedUrl)
     }
 
+    fun applyListingUrl(url: String) {
+        if (!Site.allows(url)) return
+        if (_currentListingUrl.value == url && _state.value !is CatalogState.Error) return
+        fallbackSearchUrl = null
+        listStartUrl = url
+        _currentListingUrl.value = url
+        open()
+    }
+
     private fun replaceListing(url: String) {
         if (!active || _state.value != CatalogState.Ready || !Site.allows(url)) return
         fallbackSearchUrl = null
         listStartUrl = url
+        _currentListingUrl.value = url
         open()
     }
 
@@ -605,6 +619,7 @@ class CatalogSession(
         _state.value = CatalogState.Loading
 
         val targetUrl = listStartUrl ?: entryUrl
+        _currentListingUrl.value = targetUrl
         when (page) {
             CatalogPage.LISTING, CatalogPage.ACTORS, CatalogPage.TAGS -> {
                 loadLinkPage(targetUrl, ignoreCache = ignoreCache)
@@ -619,7 +634,7 @@ class CatalogSession(
     }
 
     private fun loadLinkPage(url: String, ignoreCache: Boolean) {
-        if (!SiteFetcher.isAvailable) {
+        if (preferDirectWebView || !SiteFetcher.isAvailable) {
             loadUrl(url, ignoreCache = ignoreCache)
             return
         }
