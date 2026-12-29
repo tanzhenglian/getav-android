@@ -21,6 +21,7 @@ import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.trackselection.AdaptiveTrackSelection
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
@@ -348,7 +349,7 @@ class MediaPlaybackSession(
     private val _videoQualityOptions = MutableStateFlow<List<VideoQualityOption>>(emptyList())
     val videoQualityOptions: StateFlow<List<VideoQualityOption>> = _videoQualityOptions.asStateFlow()
 
-    private val _selectedQuality = MutableStateFlow<VideoQualitySelection>(VideoQualitySelection.Highest)
+    private val _selectedQuality = MutableStateFlow<VideoQualitySelection>(VideoQualitySelection.Auto)
     val selectedQuality: StateFlow<VideoQualitySelection> = _selectedQuality.asStateFlow()
 
     private val _activeVideoHeight = MutableStateFlow<Int?>(null)
@@ -378,16 +379,23 @@ class MediaPlaybackSession(
     private var timelineJob: Job? = null
 
     init {
-        trackSelector = DefaultTrackSelector(appContext).apply {
+        val adaptiveSelectionFactory = AdaptiveTrackSelection.Factory(
+            MIN_DURATION_FOR_QUALITY_INCREASE_MS,
+            MAX_DURATION_FOR_QUALITY_DECREASE_MS,
+            MIN_DURATION_TO_RETAIN_AFTER_DISCARD_MS,
+            ABR_BANDWIDTH_FRACTION
+        )
+        trackSelector = DefaultTrackSelector(appContext, adaptiveSelectionFactory).apply {
             setParameters(
                 buildUponParameters()
                     .setMaxVideoSize(Int.MAX_VALUE, Int.MAX_VALUE)
                     .setMaxVideoBitrate(Int.MAX_VALUE)
-                    .setForceHighestSupportedBitrate(true)
+                    .setForceHighestSupportedBitrate(false)
             )
         }
+        // 默认低估初始带宽（1.5 Mbps），优先拉取 360p/480p 首片快速出画面，测出实际网速后再平滑升至高清/4K
         val bandwidthMeter = DefaultBandwidthMeter.Builder(appContext)
-            .setInitialBitrateEstimate(25_000_000L)
+            .setInitialBitrateEstimate(FAST_START_INITIAL_BITRATE_BPS)
             .build()
 
         val loadControl = if (excerptLengthSec == null) {
@@ -395,8 +403,8 @@ class MediaPlaybackSession(
                 .setBufferDurationsMs(
                     20_000,
                     60_000,
-                    1_500,
-                    3_000
+                    1_000,
+                    2_500
                 )
                 .setBackBuffer(15_000, true)
                 .build()
@@ -1121,7 +1129,7 @@ class MediaPlaybackSession(
         _videoQualityOptions.value = emptyList()
         _activeVideoHeight.value = null
         if (_selectedQuality.value is VideoQualitySelection.Fixed) {
-            _selectedQuality.value = VideoQualitySelection.Highest
+            _selectedQuality.value = VideoQualitySelection.Auto
         }
         applyTrackSelectionParameters(_selectedQuality.value)
         _playing.value = false
@@ -1151,5 +1159,10 @@ class MediaPlaybackSession(
 
     companion object {
         private const val SYNTHETIC_MASTER_URL = "https://getav-master.invalid/master.m3u8"
+        private const val FAST_START_INITIAL_BITRATE_BPS = 1_500_000L
+        private const val MIN_DURATION_FOR_QUALITY_INCREASE_MS = 6_000
+        private const val MAX_DURATION_FOR_QUALITY_DECREASE_MS = 20_000
+        private const val MIN_DURATION_TO_RETAIN_AFTER_DISCARD_MS = 20_000
+        private const val ABR_BANDWIDTH_FRACTION = 0.75f
     }
 }
