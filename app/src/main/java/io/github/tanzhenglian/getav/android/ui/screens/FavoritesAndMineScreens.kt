@@ -1061,6 +1061,13 @@ private fun ProbeStatusBadge(
                 color = Color(0xFFFFB74D)
             )
         }
+        probe.status == DomainProbeStatus.RATE_LIMITED -> {
+            Text(
+                text = "IP 受限",
+                fontSize = 11.sp,
+                color = MaterialTheme.colorScheme.error.copy(alpha = 0.90f)
+            )
+        }
         probe.status == DomainProbeStatus.INVALID_PAGE -> {
             Text(
                 text = "页面异常",

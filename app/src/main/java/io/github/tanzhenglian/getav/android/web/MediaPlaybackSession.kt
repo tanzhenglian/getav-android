@@ -23,6 +23,8 @@ import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter
+import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
+import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import io.github.tanzhenglian.getav.android.data.SiteRules
 import io.github.tanzhenglian.getav.android.model.PlayerPreferences
 import kotlinx.coroutines.CoroutineScope
@@ -55,7 +57,7 @@ sealed class PlaybackMode {
     data object Loading : PlaybackMode()
     data object Native : PlaybackMode()
     data object WebPlayer : PlaybackMode()
-    data class Error(val message: String) : PlaybackMode()
+    data class Error(val message: String, val isRateLimited: Boolean = false) : PlaybackMode()
 }
 
 data class PlaybackTimeline(
@@ -73,6 +75,108 @@ data class SubtitleTrack(
     val label: String = "字幕",
     val lang: String = "zh"
 )
+
+sealed class PlayerHttpRecovery {
+    data object RateLimited : PlayerHttpRecovery()
+    data object IpBanned : PlayerHttpRecovery()
+    data object AuthDenied : PlayerHttpRecovery()
+    data object Generic : PlayerHttpRecovery()
+}
+
+enum class PlayerCenterControlState {
+    BUFFERING,
+    PLAYING,
+    PAUSED,
+    ENDED
+}
+
+object MediaPlaybackDecisions {
+    fun resolveCenterControlState(
+        playbackState: Int,
+        isPlaying: Boolean,
+        playWhenReady: Boolean
+    ): PlayerCenterControlState = when {
+        playbackState == Player.STATE_ENDED -> PlayerCenterControlState.ENDED
+        playbackState == Player.STATE_BUFFERING && playWhenReady -> PlayerCenterControlState.BUFFERING
+        isPlaying -> PlayerCenterControlState.PLAYING
+        else -> PlayerCenterControlState.PAUSED
+    }
+
+    fun shouldPauseOnToggle(
+        playbackState: Int,
+        isPlaying: Boolean,
+        playWhenReady: Boolean
+    ): Boolean {
+        if (playbackState == Player.STATE_ENDED) return false
+        return isPlaying || playWhenReady
+    }
+
+    fun shouldRestartFromStartOnResume(
+        playbackState: Int,
+        timeline: PlaybackTimeline
+    ): Boolean {
+        if (playbackState == Player.STATE_ENDED) return true
+        return timeline.duration > 0.0 && timeline.elapsed >= timeline.duration - 0.3
+    }
+
+    fun findHttpError(error: Throwable?): Pair<Int, String>? {
+        var cur: Throwable? = error
+        var depth = 0
+        while (cur != null && depth < 8) {
+            if (cur is HttpDataSource.InvalidResponseCodeException) {
+                val body = runCatching {
+                    val bytes = cur.responseBody
+                    if (bytes.isEmpty()) "" else String(bytes, 0, min(bytes.size, 16_384), Charsets.UTF_8)
+                }.getOrDefault("")
+                return cur.responseCode to body
+            }
+            cur = cur.cause
+            depth++
+        }
+        return null
+    }
+
+    fun classifyHttpRecovery(statusCode: Int?, responseBody: String?): PlayerHttpRecovery {
+        if (statusCode == 429) return PlayerHttpRecovery.RateLimited
+        if (!responseBody.isNullOrBlank() && SiteFetcher.isIpBannedBody(responseBody)) {
+            return PlayerHttpRecovery.IpBanned
+        }
+        if (statusCode == 401 || statusCode == 403) return PlayerHttpRecovery.AuthDenied
+        return PlayerHttpRecovery.Generic
+    }
+
+    fun shouldDisableMedia3Retry(error: Throwable?): Boolean {
+        val (status, body) = findHttpError(error) ?: return false
+        return when (classifyHttpRecovery(status, body)) {
+            PlayerHttpRecovery.RateLimited, PlayerHttpRecovery.IpBanned -> true
+            PlayerHttpRecovery.AuthDenied, PlayerHttpRecovery.Generic -> false
+        }
+    }
+}
+
+/**
+ * 覆盖 Media3 默认重试与切轨策略：底层遇到 HTTP 429 或 403 IP_BANNED 时同时禁止重试（返回 C.TIME_UNSET）
+ * 与自动切轨/切线路（返回 null），彻底阻止 DefaultHlsPlaylistTracker / Loader 在回调应用层前继续请求。
+ */
+@OptIn(UnstableApi::class)
+internal class NoRateLimitRetryLoadErrorHandlingPolicy : DefaultLoadErrorHandlingPolicy() {
+    override fun getFallbackSelectionFor(
+        fallbackOptions: LoadErrorHandlingPolicy.FallbackOptions,
+        loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo
+    ): LoadErrorHandlingPolicy.FallbackSelection? {
+        if (MediaPlaybackDecisions.shouldDisableMedia3Retry(loadErrorInfo.exception)) {
+            return null
+        }
+        return super.getFallbackSelectionFor(fallbackOptions, loadErrorInfo)
+    }
+
+    override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long {
+        if (MediaPlaybackDecisions.shouldDisableMedia3Retry(loadErrorInfo.exception)) {
+            return C.TIME_UNSET
+        }
+        return super.getRetryDelayMsFor(loadErrorInfo)
+    }
+}
 
 sealed class VideoQualitySelection {
     data object Highest : VideoQualitySelection()
@@ -229,6 +333,12 @@ class MediaPlaybackSession(
     private val _playing = MutableStateFlow(false)
     val playing: StateFlow<Boolean> = _playing.asStateFlow()
 
+    private val _buffering = MutableStateFlow(false)
+    val buffering: StateFlow<Boolean> = _buffering.asStateFlow()
+
+    private val _ended = MutableStateFlow(false)
+    val ended: StateFlow<Boolean> = _ended.asStateFlow()
+
     private val _hasPlayed = MutableStateFlow(false)
     val hasPlayed: StateFlow<Boolean> = _hasPlayed.asStateFlow()
 
@@ -314,6 +424,8 @@ class MediaPlaybackSession(
                     Player.STATE_READY -> {
                         _needsSiteConfirmation.value = false
                         _mode.value = PlaybackMode.Native
+                        _buffering.value = false
+                        _ended.value = false
                         timeoutJob?.cancel()
                         updateTimeline()
                         if (wantsPlayback && !player.playWhenReady) {
@@ -322,8 +434,13 @@ class MediaPlaybackSession(
                     }
                     Player.STATE_BUFFERING -> {
                         playingSinceMs = null
-                        _status.value = "正在缓冲"
-                        armBufferingTimeout()
+                        _ended.value = false
+                        val isActiveBuffering = wantsPlayback || player.playWhenReady
+                        _buffering.value = isActiveBuffering
+                        _status.value = if (isActiveBuffering) "正在缓冲" else "已暂停"
+                        if (isActiveBuffering) {
+                            armBufferingTimeout()
+                        }
                     }
                     Player.STATE_ENDED -> {
                         if (excerptLengthSec != null) {
@@ -332,12 +449,30 @@ class MediaPlaybackSession(
                                 player.playWhenReady = true
                             }
                         } else {
+                            wantsPlayback = false
+                            if (player.playWhenReady) {
+                                player.playWhenReady = false
+                            }
                             playingSinceMs = null
                             _playing.value = false
+                            _buffering.value = false
+                            _ended.value = true
                             _status.value = "已播完"
+                            val rawDuration = player.duration
+                            val duration = if (rawDuration != C.TIME_UNSET && rawDuration > 0L) rawDuration / 1000.0 else _timeline.value.duration
+                            if (duration > 0.0) {
+                                _timeline.value = _timeline.value.copy(
+                                    elapsed = duration,
+                                    end = max(_timeline.value.end, duration),
+                                    duration = duration
+                                )
+                            }
                         }
                     }
-                    Player.STATE_IDLE -> Unit
+                    Player.STATE_IDLE -> {
+                        _buffering.value = false
+                        _ended.value = false
+                    }
                 }
             }
 
@@ -346,13 +481,21 @@ class MediaPlaybackSession(
                 _playing.value = isPlaying
                 if (isPlaying) {
                     wantsPlayback = true
+                    _buffering.value = false
+                    _ended.value = false
                     if (playingSinceMs == null) playingSinceMs = System.currentTimeMillis()
                     timeoutJob?.cancel()
                     _status.value = "正在播放"
                     _hasPlayed.value = true
                 } else if (player.playbackState == Player.STATE_READY) {
                     playingSinceMs = null
+                    _buffering.value = false
                     _status.value = "已暂停"
+                } else if (player.playbackState == Player.STATE_BUFFERING) {
+                    playingSinceMs = null
+                    val isActiveBuffering = wantsPlayback || player.playWhenReady
+                    _buffering.value = isActiveBuffering
+                    _status.value = if (isActiveBuffering) "正在缓冲" else "已暂停"
                 }
             }
 
@@ -525,6 +668,15 @@ class MediaPlaybackSession(
         }
     }
 
+    override fun onMainFrameHttpError(statusCode: Int, url: String?) {
+        if (!active || _mode.value != PlaybackMode.Loading || source != null) return
+        if (statusCode == 429) {
+            lastFailure = "页面请求返回 HTTP 429"
+            _needsSiteConfirmation.value = false
+            showError(SiteFetcher.RATE_LIMITED_USER_MESSAGE, isRateLimited = true)
+        }
+    }
+
     private fun startResolving() {
         if (!active || _mode.value != PlaybackMode.Loading || source != null || resolvingJob != null) return
         val currentGen = generation
@@ -584,6 +736,17 @@ class MediaPlaybackSession(
                     }
                     else -> {
                         adPlaying = false
+                        if (attempt == 0 || attempt == 3) {
+                            val pageText = evaluateJsString(
+                                "(function(){ return (document.body && document.body.innerText) ? document.body.innerText.slice(0, 4096) : ''; })()"
+                            )
+                            if (!isActive || generation != currentGen || _mode.value != PlaybackMode.Loading) return@launch
+                            if (!pageText.isNullOrBlank() && SiteFetcher.isIpBannedBody(pageText)) {
+                                _needsSiteConfirmation.value = false
+                                showError(SiteFetcher.IP_BANNED_USER_MESSAGE, isRateLimited = true)
+                                return@launch
+                            }
+                        }
                     }
                 }
 
@@ -678,12 +841,12 @@ class MediaPlaybackSession(
 
         _status.value = "正在缓冲"
         val dispatcher = Dispatcher().apply {
-            maxRequests = 32
-            maxRequestsPerHost = 12
+            maxRequests = 12
+            maxRequestsPerHost = 4
         }
         val okHttp = OkHttpClient.Builder()
             .dispatcher(dispatcher)
-            .connectionPool(ConnectionPool(10, 5, TimeUnit.MINUTES))
+            .connectionPool(ConnectionPool(6, 5, TimeUnit.MINUTES))
             .connectTimeout(20, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
             .followRedirects(true)
@@ -743,12 +906,15 @@ class MediaPlaybackSession(
         }
         val mediaItem = mediaItemBuilder.build()
 
+        val loadErrorPolicy = NoRateLimitRetryLoadErrorHandlingPolicy()
         val mediaSource = if (filmSource.isHls && filmSource.subtitles.isEmpty()) {
             HlsMediaSource.Factory(dataSourceFactory)
+                .setLoadErrorHandlingPolicy(loadErrorPolicy)
                 .setAllowChunklessPreparation(true)
                 .createMediaSource(mediaItem)
         } else {
             DefaultMediaSourceFactory(dataSourceFactory)
+                .setLoadErrorHandlingPolicy(loadErrorPolicy)
                 .createMediaSource(mediaItem)
         }
 
@@ -786,24 +952,37 @@ class MediaPlaybackSession(
         if (currentSec.isFinite() && currentSec > 0.0) {
             resumeTime = currentSec
         }
-        val httpStatus = findHttpStatusCode(error)
+        val httpError = MediaPlaybackDecisions.findHttpError(error)
+        val httpStatus = httpError?.first
+        val httpBody = httpError?.second
         lastFailure = if (httpStatus != null) {
             "媒体请求返回 HTTP $httpStatus"
         } else {
             error.errorCodeName
         }
 
-        if (httpStatus == 401 || httpStatus == 403) {
-            _needsSiteConfirmation.value = true
-            if (refreshedAfterDenial) {
-                showError("站点刷新后仍拒绝媒体请求。可前往影片页确认访问权限，或切换网页播放器。")
-            } else {
-                refreshedAfterDenial = true
-                renewals++
-                reloadSource()
+        when (MediaPlaybackDecisions.classifyHttpRecovery(httpStatus, httpBody)) {
+            PlayerHttpRecovery.RateLimited -> {
+                _needsSiteConfirmation.value = false
+                showError(SiteFetcher.RATE_LIMITED_USER_MESSAGE, isRateLimited = true)
             }
-        } else {
-            recoverGeneric(lastFailure ?: "播放异常")
+            PlayerHttpRecovery.IpBanned -> {
+                _needsSiteConfirmation.value = false
+                showError(SiteFetcher.IP_BANNED_USER_MESSAGE, isRateLimited = true)
+            }
+            PlayerHttpRecovery.AuthDenied -> {
+                _needsSiteConfirmation.value = true
+                if (refreshedAfterDenial) {
+                    showError("站点刷新后仍拒绝媒体请求。可前往影片页确认访问权限，或切换网页播放器。")
+                } else {
+                    refreshedAfterDenial = true
+                    renewals++
+                    reloadSource()
+                }
+            }
+            PlayerHttpRecovery.Generic -> {
+                recoverGeneric(lastFailure ?: "播放异常")
+            }
         }
     }
 
@@ -815,19 +994,6 @@ class MediaPlaybackSession(
         } else {
             showError("刷新片源后仍无法继续播放，可切换网页播放器或稍后重试。")
         }
-    }
-
-    private fun findHttpStatusCode(error: Throwable?): Int? {
-        var cur: Throwable? = error
-        var depth = 0
-        while (cur != null && depth < 8) {
-            if (cur is HttpDataSource.InvalidResponseCodeException) {
-                return cur.responseCode
-            }
-            cur = cur.cause
-            depth++
-        }
-        return null
     }
 
     private fun updateTimeline() {
@@ -884,6 +1050,7 @@ class MediaPlaybackSession(
         player.playWhenReady = false
         player.pause()
         _playing.value = false
+        _buffering.value = false
         if (_mode.value == PlaybackMode.Native) {
             _status.value = "已暂停"
         }
@@ -893,8 +1060,15 @@ class MediaPlaybackSession(
         wantsPlayback = true
         if (_mode.value == PlaybackMode.Native) {
             val tl = _timeline.value
-            if (tl.duration > 0.0 && tl.elapsed >= tl.duration - 0.3) {
-                seek(0.0)
+            if (MediaPlaybackDecisions.shouldRestartFromStartOnResume(player.playbackState, tl)) {
+                resumeTime = 0.0
+                player.seekTo(0L)
+                _timeline.value = tl.copy(elapsed = 0.0)
+            }
+            _ended.value = false
+            if (player.playbackState == Player.STATE_BUFFERING) {
+                _buffering.value = true
+                _status.value = "正在缓冲"
             }
             player.playWhenReady = true
             player.play()
@@ -903,7 +1077,7 @@ class MediaPlaybackSession(
 
     fun togglePlayback() {
         if (_mode.value != PlaybackMode.Native) return
-        if (player.isPlaying || player.playWhenReady) {
+        if (MediaPlaybackDecisions.shouldPauseOnToggle(player.playbackState, player.isPlaying, player.playWhenReady)) {
             pause()
         } else {
             resume()
@@ -951,15 +1125,17 @@ class MediaPlaybackSession(
         }
         applyTrackSelectionParameters(_selectedQuality.value)
         _playing.value = false
+        _buffering.value = false
+        _ended.value = false
         player.stop()
         player.clearMediaItems()
     }
 
-    private fun showError(message: String) {
+    private fun showError(message: String, isRateLimited: Boolean = false) {
         val position = if (_hasPlayed.value) "上次进度 ${PlayerPreferences.clock(resumeTime)}。" else ""
         val detail = lastFailure?.let { "（$it）" }.orEmpty()
         resetResolutionState()
-        _mode.value = PlaybackMode.Error(position + message + detail)
+        _mode.value = PlaybackMode.Error(position + message + detail, isRateLimited = isRateLimited)
     }
 
     fun stop() {

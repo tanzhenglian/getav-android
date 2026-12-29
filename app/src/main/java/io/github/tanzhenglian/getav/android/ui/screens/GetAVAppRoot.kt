@@ -118,7 +118,10 @@ fun GetAVAppRoot(
     fun pop() {
         activePreviewId = null
         if (currentStack.isNotEmpty()) {
-            currentStack.removeAt(currentStack.lastIndex)
+            val removed = currentStack.removeAt(currentStack.lastIndex)
+            if (removed is AppRoute.Directory && removed.page == CatalogPage.ACTORS) {
+                ActorsDirectoryStore.clearViewSessionState()
+            }
         }
     }
 

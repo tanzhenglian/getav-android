@@ -8,9 +8,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -18,8 +15,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.lang.ref.WeakReference
 
@@ -85,15 +80,13 @@ private sealed class PendingSessionAction(val slot: PendingSessionSlot) {
     data object LoadMoreSearch : PendingSessionAction(PendingSessionSlot.SEARCH)
 }
 
-private data class BatchPageFetchResult(
-    val pages: Map<Int, StarsApiClient.PageResult>,
-    val needsWebSession: Boolean
-)
-
 /**
- * 演员目录数据与状态管理：多视图本地持久化缓存 + 内存复用 + 12 小时静默增量刷新 + A-Z 分批同步。
+ * 演员目录数据与状态管理：多视图本地持久化缓存 + 内存复用 + 12 小时静默增量刷新 + 低频按需 A-Z 分批加载（防触发站点反爬限流）。
  */
 object ActorsDirectoryStore {
+    private const val ALPHABET_PAGES_PER_BATCH = 2
+    private const val ALPHABET_SERIAL_DELAY_MS = 950L
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     private val _uiState = MutableStateFlow(ActorsDirectoryUiState())
@@ -137,6 +130,73 @@ object ActorsDirectoryStore {
 
     private var cachedLocalPoolRef: List<CatalogLink> = emptyList()
     private var cachedLocalIndexed: List<IndexedActor> = emptyList()
+
+    // 供路由切换（进入演员作品页再返回）时恢复浏览位置与搜索词
+    var savedSearchQuery: String = ""
+    var savedFeedScrollIndex: Int = 0
+    var savedFeedScrollOffset: Int = 0
+    var savedAlphabetScrollIndex: Int = 0
+    var savedAlphabetScrollOffset: Int = 0
+
+    fun saveFeedScrollPosition(index: Int, offset: Int) {
+        savedFeedScrollIndex = index.coerceAtLeast(0)
+        savedFeedScrollOffset = offset.coerceAtLeast(0)
+    }
+
+    fun saveAlphabetScrollPosition(index: Int, offset: Int) {
+        savedAlphabetScrollIndex = index.coerceAtLeast(0)
+        savedAlphabetScrollOffset = offset.coerceAtLeast(0)
+    }
+
+    fun clearViewSessionState() {
+        savedSearchQuery = ""
+        savedFeedScrollIndex = 0
+        savedFeedScrollOffset = 0
+        savedAlphabetScrollIndex = 0
+        savedAlphabetScrollOffset = 0
+    }
+
+    private fun abortActiveJobsOnIpBanned(
+        cancelFeedJobs: Boolean = true,
+        cancelSearchJobs: Boolean = true,
+        cancelAlphabetJob: Boolean = true
+    ) {
+        pendingSessionActions.clear()
+        feedIncrementalJob?.cancel()
+        feedIncrementalJob = null
+        alphabetIncrementalJob?.cancel()
+        alphabetIncrementalJob = null
+        if (cancelFeedJobs) {
+            feedGeneration++
+            feedJob?.cancel()
+            feedJob = null
+            feedMoreJob?.cancel()
+            feedMoreJob = null
+        }
+        if (cancelSearchJobs) {
+            searchGeneration++
+            searchJob?.cancel()
+            searchJob = null
+            searchMoreJob?.cancel()
+            searchMoreJob = null
+        }
+        if (cancelAlphabetJob && (_uiState.value.alphabetSyncing || _uiState.value.alphabetLoading)) {
+            alphabetGeneration++
+            alphabetJob?.cancel()
+            alphabetJob = null
+        }
+        _uiState.update { s ->
+            s.copy(
+                warmingUpSession = false,
+                feedLoading = if (cancelFeedJobs) false else s.feedLoading,
+                feedLoadingMore = if (cancelFeedJobs) false else s.feedLoadingMore,
+                searchLoading = if (cancelSearchJobs) false else s.searchLoading,
+                searchLoadingMore = if (cancelSearchJobs) false else s.searchLoadingMore,
+                alphabetLoading = if (cancelAlphabetJob) false else s.alphabetLoading,
+                alphabetSyncing = if (cancelAlphabetJob) false else s.alphabetSyncing
+            )
+        }
+    }
 
     private val preferredWebView: WebView?
         get() = sessionWebViewRef?.get()
@@ -215,6 +275,10 @@ object ActorsDirectoryStore {
     fun applyFilters(next: ActorFilterState) {
         val sanitized = next.sanitized()
         if (sanitized == _uiState.value.filters) return
+        savedFeedScrollIndex = 0
+        savedFeedScrollOffset = 0
+        savedAlphabetScrollIndex = 0
+        savedAlphabetScrollOffset = 0
         _uiState.update { it.copy(filters = sanitized) }
         resetFeedState()
         resetAlphabetState()
@@ -264,9 +328,14 @@ object ActorsDirectoryStore {
                         }
                     }
                 }
-                PendingSessionAction.ResumeAlphabet, PendingSessionAction.InitialAlphabet -> {
+                PendingSessionAction.ResumeAlphabet -> {
                     if (currentSort == ActorSortMode.ALPHABET) {
-                        ensureAlphabetLoaded(forceNetwork = true, retriedAfterWarmup = true)
+                        ensureAlphabetLoaded(forceNetwork = true, manualContinue = true, retriedAfterWarmup = true)
+                    }
+                }
+                PendingSessionAction.InitialAlphabet -> {
+                    if (currentSort == ActorSortMode.ALPHABET) {
+                        ensureAlphabetLoaded(forceNetwork = true, manualContinue = false, retriedAfterWarmup = true)
                     }
                 }
                 PendingSessionAction.IncrementalAlphabet -> {
@@ -327,18 +396,27 @@ object ActorsDirectoryStore {
             val actors = materialize(feedItems, host)
             _uiState.update { it.copy(feedActors = actors) }
         }
-        if (alphabetItems.isNotEmpty()) {
+        if (alphabetItems.isNotEmpty() || stagedAlphabetCacheItems.isNotEmpty()) {
             loadedAlphabetHost = host
             val itemsCopy = alphabetItems
+            val stagedCopy = stagedAlphabetCacheItems
             scope.launch {
                 val built = withContext(Dispatchers.Default) {
                     val actors = materialize(itemsCopy, host)
                     val sections = ActorDirectoryHelper.filterAndGroupBySurname(actors, query = "")
-                    actors to sections
+                    val stagedActors = if (stagedCopy === itemsCopy) actors else materialize(stagedCopy, host)
+                    val stagedSections = if (stagedCopy === itemsCopy) {
+                        sections
+                    } else {
+                        ActorDirectoryHelper.filterAndGroupBySurname(stagedActors, query = "")
+                    }
+                    Pair(actors to sections, stagedActors to stagedSections)
                 }
-                if (loadedAlphabetHost == host) {
+                if (loadedAlphabetHost == host && Site.activeHost == host) {
+                    stagedAlphabetActors = built.second.first
+                    stagedAlphabetSections = built.second.second
                     _uiState.update {
-                        it.copy(alphabetActors = built.first, alphabetSections = built.second)
+                        it.copy(alphabetActors = built.first.first, alphabetSections = built.first.second)
                     }
                 }
             }
@@ -498,6 +576,12 @@ object ActorsDirectoryStore {
                         }
                     }
                 }
+                is StarsFetchOutcome.IpBanned -> {
+                    abortActiveJobsOnIpBanned(cancelFeedJobs = false)
+                    _uiState.update {
+                        it.copy(feedLoadingMore = false, feedLoadMoreError = outcome.message)
+                    }
+                }
                 is StarsFetchOutcome.Failed -> {
                     _uiState.update {
                         it.copy(feedLoadingMore = false, feedLoadMoreError = outcome.message)
@@ -524,7 +608,7 @@ object ActorsDirectoryStore {
     fun resumeIncompleteAlphabetSync() {
         val s = _uiState.value
         if (s.alphabetIsComplete || s.alphabetSyncing || s.alphabetLoading) return
-        ensureAlphabetLoaded(forceNetwork = true)
+        ensureAlphabetLoaded(forceNetwork = true, manualContinue = true)
     }
 
     fun pauseAlphabetBackgroundSync() {
@@ -609,21 +693,49 @@ object ActorsDirectoryStore {
                             preferredUrl = wvUrl
                         )
                         if (!isActive || searchGeneration != generation) return@launch
-                        if (fallbackOutcome is StarsFetchOutcome.Success) {
-                            val sec = fallbackOutcome.result
-                            searchServerQuery = trimmed
-                            searchServerFilterKey = filterKey
-                            searchActiveTerm = fallbackTerm
-                            _uiState.update {
-                                it.copy(
-                                    searchServerActors = sec.actors,
-                                    searchServerTotal = sec.total,
-                                    searchPage = sec.page,
-                                    searchTotalPages = sec.totalPages,
-                                    searchLoading = false
-                                )
+                        when (fallbackOutcome) {
+                            is StarsFetchOutcome.Success -> {
+                                val sec = fallbackOutcome.result
+                                searchServerQuery = trimmed
+                                searchServerFilterKey = filterKey
+                                searchActiveTerm = fallbackTerm
+                                _uiState.update {
+                                    it.copy(
+                                        searchServerActors = sec.actors,
+                                        searchServerTotal = sec.total,
+                                        searchPage = sec.page,
+                                        searchTotalPages = sec.totalPages,
+                                        searchLoading = false
+                                    )
+                                }
+                                return@launch
                             }
-                            return@launch
+                            is StarsFetchOutcome.IpBanned -> {
+                                abortActiveJobsOnIpBanned(cancelSearchJobs = false)
+                                _uiState.update {
+                                    it.copy(searchLoading = false, searchError = fallbackOutcome.message)
+                                }
+                                return@launch
+                            }
+                            is StarsFetchOutcome.NeedsWebSession -> {
+                                if (!retriedAfterWarmup) {
+                                    requestSessionWarmup(PendingSessionAction.InitialSearch(trimmed, script))
+                                } else {
+                                    _uiState.update {
+                                        it.copy(
+                                            searchLoading = false,
+                                            searchError = "站点拒绝接口访问（${fallbackOutcome.reason}），请稍后重试"
+                                        )
+                                    }
+                                }
+                                return@launch
+                            }
+                            is StarsFetchOutcome.Failed -> {
+                                _uiState.update {
+                                    it.copy(searchLoading = false, searchError = fallbackOutcome.message)
+                                }
+                                return@launch
+                            }
                         }
                     }
                     searchServerQuery = trimmed
@@ -649,6 +761,12 @@ object ActorsDirectoryStore {
                                 searchError = "站点拒绝接口访问（${primaryOutcome.reason}），请稍后重试"
                             )
                         }
+                    }
+                }
+                is StarsFetchOutcome.IpBanned -> {
+                    abortActiveJobsOnIpBanned(cancelSearchJobs = false)
+                    _uiState.update {
+                        it.copy(searchLoading = false, searchError = primaryOutcome.message)
                     }
                 }
                 is StarsFetchOutcome.Failed -> {
@@ -726,6 +844,12 @@ object ActorsDirectoryStore {
                                 searchLoadMoreError = "站点拒绝接口访问（${outcome.reason}），请稍后重试"
                             )
                         }
+                    }
+                }
+                is StarsFetchOutcome.IpBanned -> {
+                    abortActiveJobsOnIpBanned(cancelSearchJobs = false)
+                    _uiState.update {
+                        it.copy(searchLoadingMore = false, searchLoadMoreError = outcome.message)
                     }
                 }
                 is StarsFetchOutcome.Failed -> {
@@ -973,6 +1097,10 @@ object ActorsDirectoryStore {
                     }
                 }
             }
+            is StarsFetchOutcome.IpBanned -> {
+                abortActiveJobsOnIpBanned()
+                if (!silent) showNotice(outcome.message)
+            }
             is StarsFetchOutcome.Failed -> {
                 if (!silent) showNotice(outcome.message)
             }
@@ -1023,18 +1151,26 @@ object ActorsDirectoryStore {
                     stagedAlphabetActors = built.first
                     stagedAlphabetSections = built.second
                     _uiState.update {
+                        val nextTotalPages = maxOf(it.alphabetTotalPages, result.totalPages)
+                        val nextIsComplete = nextTotalPages > 0 && (1..nextTotalPages).all { p -> p in alphabetLoadedPageSet }
                         it.copy(
                             alphabetActors = built.first,
                             alphabetSections = built.second,
                             alphabetTotal = maxOf(result.total, merged.items.size),
-                            alphabetTotalPages = maxOf(it.alphabetTotalPages, result.totalPages)
+                            alphabetTotalPages = nextTotalPages,
+                            alphabetIsComplete = nextIsComplete,
+                            alphabetPendingIsComplete = nextIsComplete
                         )
                     }
                 } else {
                     _uiState.update {
+                        val nextTotalPages = maxOf(it.alphabetTotalPages, result.totalPages)
+                        val nextIsComplete = nextTotalPages > 0 && (1..nextTotalPages).all { p -> p in alphabetLoadedPageSet }
                         it.copy(
                             alphabetTotal = maxOf(result.total, merged.items.size),
-                            alphabetTotalPages = maxOf(it.alphabetTotalPages, result.totalPages)
+                            alphabetTotalPages = nextTotalPages,
+                            alphabetIsComplete = nextIsComplete,
+                            alphabetPendingIsComplete = nextIsComplete
                         )
                     }
                 }
@@ -1052,6 +1188,10 @@ object ActorsDirectoryStore {
                         showNotice("站点拒绝接口访问（${outcome.reason}），请稍后重试")
                     }
                 }
+            }
+            is StarsFetchOutcome.IpBanned -> {
+                abortActiveJobsOnIpBanned()
+                if (!silent) showNotice(outcome.message)
             }
             is StarsFetchOutcome.Failed -> {
                 if (!silent) showNotice(outcome.message)
@@ -1140,21 +1280,23 @@ object ActorsDirectoryStore {
             when (outcome) {
                 is StarsFetchOutcome.Success -> {
                     val result = outcome.result
+                    val currentHost = Site.activeHost
                     loadedFeedKey = cacheKey
-                    loadedFeedHost = host
+                    loadedFeedHost = currentHost
                     feedItems = result.cacheItems
                     feedLastCheckedAtMs = System.currentTimeMillis()
+                    val materialized = materialize(result.cacheItems, currentHost)
                     _uiState.update {
                         it.copy(
                             feedLoading = false,
-                            feedActors = result.actors,
+                            feedActors = materialized,
                             feedPage = result.page,
                             feedTotal = result.total,
                             feedTotalPages = result.totalPages
                         )
                     }
                     persistFeedCache(cacheKey)
-                    CoverCache.prefetchPortraits(result.actors, limit = 24)
+                    CoverCache.prefetchPortraits(materialized, limit = 24)
                 }
                 is StarsFetchOutcome.NeedsWebSession -> {
                     if (!retriedAfterWarmup) {
@@ -1168,6 +1310,12 @@ object ActorsDirectoryStore {
                         }
                     }
                 }
+                is StarsFetchOutcome.IpBanned -> {
+                    abortActiveJobsOnIpBanned(cancelFeedJobs = false)
+                    _uiState.update {
+                        it.copy(feedLoading = false, feedError = outcome.message)
+                    }
+                }
                 is StarsFetchOutcome.Failed -> {
                     _uiState.update {
                         it.copy(feedLoading = false, feedError = outcome.message)
@@ -1177,7 +1325,11 @@ object ActorsDirectoryStore {
         }
     }
 
-    private fun ensureAlphabetLoaded(forceNetwork: Boolean, retriedAfterWarmup: Boolean = false) {
+    private fun ensureAlphabetLoaded(
+        forceNetwork: Boolean,
+        manualContinue: Boolean = false,
+        retriedAfterWarmup: Boolean = false
+    ) {
         val s = _uiState.value
         val activeFilters = s.filters
         val cacheKey = alphabetCacheKey(activeFilters)
@@ -1203,13 +1355,13 @@ object ActorsDirectoryStore {
             addAll(alphabetLoadedPageSet)
             addAll(existingMap.keys)
         }
-        val knownTotal = _uiState.value.alphabetTotal
-        val knownTotalPages = _uiState.value.alphabetTotalPages
+        var knownTotal = _uiState.value.alphabetTotal
+        var knownTotalPages = _uiState.value.alphabetTotalPages
 
         _uiState.update {
             it.copy(
                 alphabetLoading = it.alphabetActors.isEmpty(),
-                alphabetSyncing = false,
+                alphabetSyncing = it.alphabetActors.isNotEmpty() && manualContinue,
                 alphabetError = null
             )
         }
@@ -1246,7 +1398,8 @@ object ActorsDirectoryStore {
                                 alphabetIsComplete = cached.isComplete,
                                 alphabetPendingTotal = 0,
                                 alphabetPendingIsComplete = cached.isComplete,
-                                alphabetLoading = false
+                                alphabetLoading = false,
+                                alphabetSyncing = false
                             )
                         }
                         CoverCache.prefetchPortraits(built.first, limit = 24)
@@ -1258,21 +1411,61 @@ object ActorsDirectoryStore {
                 }
             }
 
+            // 复用同筛选条件下已加载的“最热”列表页，避免切换 A-Z 时重复请求第 1 页
+            val popularFeedKey = feedCacheKey(ActorSortMode.POPULAR, activeFilters)
+            if (!manualContinue && alphabetItems.isEmpty() && loadedFeedKey == popularFeedKey && feedItems.isNotEmpty()) {
+                val feedState = _uiState.value
+                if (feedState.feedPage > 0 && feedState.feedTotalPages > 0) {
+                    val reusedItems = feedItems
+                    val reusedBuilt = withContext(Dispatchers.Default) {
+                        val actors = materialize(reusedItems, host)
+                        val sections = ActorDirectoryHelper.filterAndGroupBySurname(actors, query = "")
+                        actors to sections
+                    }
+                    if (!isActive || alphabetGeneration != generation) return@launch
+                    val reusedPages = (1..feedState.feedPage).toSet()
+                    knownLoadedPages.addAll(reusedPages)
+                    knownTotal = maxOf(feedState.feedTotal, reusedItems.size)
+                    knownTotalPages = maxOf(1, feedState.feedTotalPages)
+                    val isComplete = (1..knownTotalPages).all { it in knownLoadedPages }
+                    loadedAlphabetKey = cacheKey
+                    loadedAlphabetHost = host
+                    alphabetItems = reusedItems
+                    alphabetLastCheckedAtMs = feedLastCheckedAtMs ?: System.currentTimeMillis()
+                    alphabetLoadedPageSet.clear()
+                    alphabetLoadedPageSet.addAll(knownLoadedPages)
+                    stagedAlphabetCacheItems = reusedItems
+                    stagedAlphabetActors = reusedBuilt.first
+                    stagedAlphabetSections = reusedBuilt.second
+                    _uiState.update {
+                        it.copy(
+                            alphabetActors = reusedBuilt.first,
+                            alphabetSections = reusedBuilt.second,
+                            alphabetTotal = knownTotal,
+                            alphabetTotalPages = knownTotalPages,
+                            alphabetLoadedPages = knownLoadedPages.size,
+                            alphabetIsComplete = isComplete,
+                            alphabetPendingTotal = 0,
+                            alphabetPendingIsComplete = isComplete,
+                            alphabetLoading = false,
+                            alphabetSyncing = false
+                        )
+                    }
+                    persistAlphabetCache(cacheKey)
+                    CoverCache.prefetchPortraits(reusedBuilt.first, limit = 24)
+                    return@launch
+                }
+            }
+
             val wv = preferredWebView
             val wvUrl = sessionWebViewUrl
             val pageMap = LinkedHashMap(existingMap)
-            val totalCount: Int
-            val totalPages: Int
+            var totalCount = knownTotal
+            var totalPages = knownTotalPages
+            var pagesFetchedInThisRun = 0
+            var rateLimitNotice: String? = null
 
-            if (knownTotalPages > 0 && knownLoadedPages.contains(1) && alphabetItems.isNotEmpty()) {
-                totalCount = maxOf(knownTotal, alphabetItems.size)
-                totalPages = knownTotalPages
-            } else if (pageMap.containsKey(1)) {
-                val first = pageMap.getValue(1)
-                totalCount = first.total
-                totalPages = maxOf(1, first.totalPages)
-                knownLoadedPages.add(1)
-            } else {
+            if (totalPages <= 0 || (!knownLoadedPages.contains(1) && alphabetItems.isEmpty())) {
                 val firstOutcome = StarsApiClient.fetchPage(
                     page = 1,
                     sort = "popular",
@@ -1287,6 +1480,21 @@ object ActorsDirectoryStore {
                         knownLoadedPages.add(1)
                         totalCount = firstOutcome.result.total
                         totalPages = maxOf(1, firstOutcome.result.totalPages)
+                        pagesFetchedInThisRun++
+                    }
+                    is StarsFetchOutcome.IpBanned -> {
+                        abortActiveJobsOnIpBanned(cancelAlphabetJob = false)
+                        _uiState.update {
+                            it.copy(
+                                alphabetLoading = false,
+                                alphabetSyncing = false,
+                                alphabetError = if (it.alphabetActors.isEmpty()) firstOutcome.message else it.alphabetError
+                            )
+                        }
+                        if (_uiState.value.alphabetActors.isNotEmpty()) {
+                            showNotice(firstOutcome.message)
+                        }
+                        return@launch
                     }
                     is StarsFetchOutcome.NeedsWebSession -> {
                         if (!retriedAfterWarmup) {
@@ -1296,6 +1504,7 @@ object ActorsDirectoryStore {
                             _uiState.update {
                                 it.copy(
                                     alphabetLoading = false,
+                                    alphabetSyncing = false,
                                     alphabetError = "站点拒绝接口访问（${firstOutcome.reason}），请重新载入或点击站点验证"
                                 )
                             }
@@ -1304,217 +1513,146 @@ object ActorsDirectoryStore {
                     }
                     is StarsFetchOutcome.Failed -> {
                         _uiState.update {
-                            it.copy(alphabetLoading = false, alphabetError = firstOutcome.message)
+                            it.copy(
+                                alphabetLoading = false,
+                                alphabetSyncing = false,
+                                alphabetError = if (it.alphabetActors.isEmpty()) firstOutcome.message else it.alphabetError
+                            )
+                        }
+                        if (_uiState.value.alphabetActors.isNotEmpty()) {
+                            showNotice(firstOutcome.message)
                         }
                         return@launch
                     }
                 }
             }
 
-            val initialTargetPages = if (totalPages <= 10) totalPages else minOf(5, totalPages)
-            val initialMissing = (1..initialTargetPages).filter { it !in knownLoadedPages }
+            // 严格限制每次操作最多串行请求 ALPHABET_PAGES_PER_BATCH 页，页间间隔 950ms，杜绝 directory_scrape_burst 封禁
+            val remainingQuota = (ALPHABET_PAGES_PER_BATCH - pagesFetchedInThisRun).coerceAtLeast(0)
+            val pagesToFetch = if (remainingQuota > 0 && totalPages > 0) {
+                (1..totalPages).filter { it !in knownLoadedPages }.take(remainingQuota)
+            } else {
+                emptyList()
+            }
 
-            if (initialMissing.isNotEmpty()) {
-                val batch = fetchPagesWithRetry(
-                    pages = initialMissing,
-                    maxConcurrent = 4,
+            var sawNeedsSessionOnFollowup = false
+            for (pageNo in pagesToFetch) {
+                if (!isActive || alphabetGeneration != generation) return@launch
+                if (pagesFetchedInThisRun > 0) {
+                    delay(ALPHABET_SERIAL_DELAY_MS)
+                }
+                if (!isActive || alphabetGeneration != generation) return@launch
+                val outcome = StarsApiClient.fetchPage(
+                    page = pageNo,
+                    sort = "popular",
                     filters = activeFilters,
                     preferredWebView = wv,
                     preferredUrl = wvUrl
                 )
                 if (!isActive || alphabetGeneration != generation) return@launch
-                if (batch.needsWebSession && knownLoadedPages.size <= 1 && !retriedAfterWarmup) {
+                when (outcome) {
+                    is StarsFetchOutcome.Success -> {
+                        pageMap[pageNo] = outcome.result
+                        knownLoadedPages.add(pageNo)
+                        totalCount = maxOf(totalCount, outcome.result.total)
+                        totalPages = maxOf(totalPages, outcome.result.totalPages)
+                        pagesFetchedInThisRun++
+                    }
+                    is StarsFetchOutcome.IpBanned -> {
+                        // 不取消当前正在收尾的 alphabetJob，确保本批前面已成功拉取的分页仍能正常合并、落盘并弹出限流提示
+                        abortActiveJobsOnIpBanned(cancelAlphabetJob = false)
+                        rateLimitNotice = outcome.message
+                        break
+                    }
+                    is StarsFetchOutcome.NeedsWebSession -> {
+                        sawNeedsSessionOnFollowup = true
+                        break
+                    }
+                    is StarsFetchOutcome.Failed -> {
+                        if (pagesFetchedInThisRun == 0) {
+                            rateLimitNotice = outcome.message
+                        }
+                        break
+                    }
+                }
+            }
+
+            if (pagesFetchedInThisRun == 0 && sawNeedsSessionOnFollowup) {
+                if (!retriedAfterWarmup) {
                     val act = if (alphabetItems.isEmpty()) PendingSessionAction.InitialAlphabet else PendingSessionAction.ResumeAlphabet
                     requestSessionWarmup(act)
-                    return@launch
+                } else {
+                    _uiState.update { it.copy(alphabetLoading = false, alphabetSyncing = false) }
+                    showNotice("站点拒绝接口访问，请稍后重试")
                 }
-                for ((pageNo, res) in batch.pages) {
-                    pageMap[pageNo] = res
-                    knownLoadedPages.add(pageNo)
-                }
+                return@launch
             }
 
             alphabetPageMap.clear()
             alphabetPageMap.putAll(pageMap)
             alphabetLoadedPageSet.clear()
             alphabetLoadedPageSet.addAll(knownLoadedPages)
-            val initialAllLoaded = (1..totalPages).all { it in knownLoadedPages }
+            val allLoaded = totalPages > 0 && (1..totalPages).all { it in knownLoadedPages }
 
-            if (_uiState.value.alphabetActors.isEmpty() || initialTargetPages >= totalPages) {
+            if (pagesFetchedInThisRun > 0 || _uiState.value.alphabetActors.isEmpty()) {
                 val existingItems = alphabetItems
                 val snapshotMap = LinkedHashMap(pageMap)
+                val currentHost = Site.activeHost
                 val built = withContext(Dispatchers.Default) {
                     val flattened = flattenOrderedPages(snapshotMap, totalPages)
                     val merged = ActorDirectoryCache.merge(existingItems, flattened, prependNew = false)
-                    val actors = materialize(merged.items, host)
+                    val actors = materialize(merged.items, currentHost)
                     val sections = ActorDirectoryHelper.filterAndGroupBySurname(actors, query = "")
                     Triple(merged.items, actors, sections)
+                }
+                if (!isActive || alphabetGeneration != generation) return@launch
+                // 若构建期间用户再次切换镜像域名，重新按当前域名物化一次避免旧域名回写
+                val finalHost = Site.activeHost
+                val finalBuilt = if (finalHost == currentHost) {
+                    built
+                } else {
+                    withContext(Dispatchers.Default) {
+                        val actors = materialize(built.first, finalHost)
+                        val sections = ActorDirectoryHelper.filterAndGroupBySurname(actors, query = "")
+                        Triple(built.first, actors, sections)
+                    }
                 }
                 if (!isActive || alphabetGeneration != generation) return@launch
                 loadedAlphabetKey = cacheKey
-                loadedAlphabetHost = host
-                alphabetItems = built.first
+                loadedAlphabetHost = finalHost
+                alphabetItems = finalBuilt.first
                 alphabetLastCheckedAtMs = System.currentTimeMillis()
-                stagedAlphabetCacheItems = built.first
-                stagedAlphabetActors = built.second
-                stagedAlphabetSections = built.third
+                stagedAlphabetCacheItems = finalBuilt.first
+                stagedAlphabetActors = finalBuilt.second
+                stagedAlphabetSections = finalBuilt.third
                 _uiState.update {
                     it.copy(
-                        alphabetActors = built.second,
-                        alphabetSections = built.third,
-                        alphabetTotal = maxOf(totalCount, built.first.size),
+                        alphabetActors = finalBuilt.second,
+                        alphabetSections = finalBuilt.third,
+                        alphabetTotal = maxOf(totalCount, finalBuilt.first.size),
                         alphabetTotalPages = totalPages,
                         alphabetLoadedPages = knownLoadedPages.size,
-                        alphabetIsComplete = initialAllLoaded,
+                        alphabetIsComplete = allLoaded,
                         alphabetPendingTotal = 0,
-                        alphabetPendingIsComplete = initialAllLoaded,
-                        alphabetLoading = false
+                        alphabetPendingIsComplete = allLoaded,
+                        alphabetLoading = false,
+                        alphabetSyncing = false
                     )
                 }
                 persistAlphabetCache(cacheKey)
-                CoverCache.prefetchPortraits(built.second, limit = 24)
+                CoverCache.prefetchPortraits(finalBuilt.second, limit = 24)
             } else {
-                _uiState.update { it.copy(alphabetLoading = false) }
+                _uiState.update { it.copy(alphabetLoading = false, alphabetSyncing = false) }
             }
 
-            if (initialAllLoaded) return@launch
-
-            val remainingMissing = (1..totalPages).filter { it !in knownLoadedPages }
-            if (remainingMissing.isEmpty()) return@launch
-
-            _uiState.update { it.copy(alphabetSyncing = true) }
-            val batchSize = 6
-            var offset = 0
-            var batchesCompleted = 0
-            var fetchedAnyPage = false
-            while (offset < remainingMissing.size) {
-                if (!isActive || alphabetGeneration != generation) return@launch
-                val end = minOf(remainingMissing.size, offset + batchSize)
-                val chunk = remainingMissing.subList(offset, end)
-                val batch = fetchPagesWithRetry(
-                    pages = chunk,
-                    maxConcurrent = 3,
-                    filters = activeFilters,
-                    preferredWebView = wv,
-                    preferredUrl = wvUrl
-                )
-                if (!isActive || alphabetGeneration != generation) return@launch
-                if (batch.pages.isEmpty() && batch.needsWebSession) {
-                    break
+            if (rateLimitNotice != null) {
+                if (_uiState.value.alphabetActors.isEmpty()) {
+                    _uiState.update { it.copy(alphabetError = rateLimitNotice) }
+                } else {
+                    showNotice(rateLimitNotice)
                 }
-                for ((pageNo, res) in batch.pages) {
-                    pageMap[pageNo] = res
-                    knownLoadedPages.add(pageNo)
-                    fetchedAnyPage = true
-                }
-                alphabetPageMap.clear()
-                alphabetPageMap.putAll(pageMap)
-                alphabetLoadedPageSet.clear()
-                alphabetLoadedPageSet.addAll(knownLoadedPages)
-                batchesCompleted++
-                offset = end
-
-                val allDone = (1..totalPages).all { it in knownLoadedPages }
-                if (allDone || batchesCompleted % 2 == 0) {
-                    val baseItems = alphabetItems
-                    val mapCopy = LinkedHashMap(pageMap)
-                    val built = withContext(Dispatchers.Default) {
-                        val flattened = flattenOrderedPages(mapCopy, totalPages)
-                        val merged = ActorDirectoryCache.merge(baseItems, flattened, prependNew = false)
-                        val actors = materialize(merged.items, host)
-                        val sections = ActorDirectoryHelper.filterAndGroupBySurname(actors, query = "")
-                        Triple(merged.items, actors, sections)
-                    }
-                    if (!isActive || alphabetGeneration != generation) return@launch
-                    stagedAlphabetCacheItems = built.first
-                    stagedAlphabetActors = built.second
-                    stagedAlphabetSections = built.third
-                    _uiState.update {
-                        it.copy(
-                            alphabetLoadedPages = knownLoadedPages.size,
-                            alphabetPendingTotal = built.first.size,
-                            alphabetPendingIsComplete = allDone
-                        )
-                    }
-                    persistAlphabetCache(cacheKey)
-                }
-                delay(80L)
-            }
-
-            if (!isActive || alphabetGeneration != generation) return@launch
-            val finalAllDone = (1..totalPages).all { it in knownLoadedPages }
-            if (fetchedAnyPage) {
-                val baseItems = alphabetItems
-                val mapCopy = LinkedHashMap(pageMap)
-                val built = withContext(Dispatchers.Default) {
-                    val flattened = flattenOrderedPages(mapCopy, totalPages)
-                    val merged = ActorDirectoryCache.merge(baseItems, flattened, prependNew = false)
-                    val actors = materialize(merged.items, host)
-                    val sections = ActorDirectoryHelper.filterAndGroupBySurname(actors, query = "")
-                    Triple(merged.items, actors, sections)
-                }
-                if (!isActive || alphabetGeneration != generation) return@launch
-                stagedAlphabetCacheItems = built.first
-                stagedAlphabetActors = built.second
-                stagedAlphabetSections = built.third
-                _uiState.update {
-                    it.copy(
-                        alphabetSyncing = false,
-                        alphabetLoadedPages = knownLoadedPages.size,
-                        alphabetPendingTotal = built.first.size,
-                        alphabetPendingIsComplete = finalAllDone
-                    )
-                }
-                persistAlphabetCache(cacheKey)
-            } else {
-                _uiState.update { it.copy(alphabetSyncing = false) }
             }
         }
-    }
-
-    private suspend fun fetchPagesWithRetry(
-        pages: List<Int>,
-        maxConcurrent: Int,
-        filters: ActorFilterState,
-        preferredWebView: WebView?,
-        preferredUrl: String?
-    ): BatchPageFetchResult = coroutineScope {
-        val semaphore = Semaphore(maxConcurrent)
-        val results = pages.map { pageNo ->
-            async {
-                semaphore.withPermit {
-                    var outcome = StarsApiClient.fetchPage(
-                        page = pageNo,
-                        sort = "popular",
-                        filters = filters,
-                        preferredWebView = preferredWebView,
-                        preferredUrl = preferredUrl
-                    )
-                    if (outcome is StarsFetchOutcome.Failed) {
-                        delay(350L)
-                        outcome = StarsApiClient.fetchPage(
-                            page = pageNo,
-                            sort = "popular",
-                            filters = filters,
-                            preferredWebView = preferredWebView,
-                            preferredUrl = preferredUrl
-                        )
-                    }
-                    pageNo to outcome
-                }
-            }
-        }.awaitAll()
-
-        val successMap = LinkedHashMap<Int, StarsApiClient.PageResult>()
-        var sawNeedsSession = false
-        for ((pageNo, outcome) in results) {
-            when (outcome) {
-                is StarsFetchOutcome.Success -> successMap[pageNo] = outcome.result
-                is StarsFetchOutcome.NeedsWebSession -> sawNeedsSession = true
-                is StarsFetchOutcome.Failed -> Unit
-            }
-        }
-        BatchPageFetchResult(pages = successMap, needsWebSession = sawNeedsSession)
     }
 
     private fun flattenOrderedPages(

@@ -120,6 +120,7 @@ data class ActorFilterState(
 sealed class StarsFetchOutcome {
     data class Success(val result: StarsApiClient.PageResult) : StarsFetchOutcome()
     data class NeedsWebSession(val reason: String) : StarsFetchOutcome()
+    data class IpBanned(val message: String) : StarsFetchOutcome()
     data class Failed(val message: String) : StarsFetchOutcome()
 }
 
@@ -277,6 +278,7 @@ object StarsApiClient {
                 if (decoded != null) StarsFetchOutcome.Success(decoded)
                 else StarsFetchOutcome.Failed("演员列表解析失败")
             }
+            is JsonFetchOutcome.IpBanned -> StarsFetchOutcome.IpBanned(outcome.message)
             is JsonFetchOutcome.NeedsWebSession -> {
                 if (preferredWebView != null) {
                     delay(650L)
@@ -286,6 +288,7 @@ object StarsApiClient {
                             if (decoded != null) StarsFetchOutcome.Success(decoded)
                             else StarsFetchOutcome.Failed("演员列表解析失败")
                         }
+                        is JsonFetchOutcome.IpBanned -> StarsFetchOutcome.IpBanned(retry.message)
                         is JsonFetchOutcome.NeedsWebSession -> StarsFetchOutcome.NeedsWebSession(retry.reason)
                         is JsonFetchOutcome.HttpError -> StarsFetchOutcome.Failed("站点返回 HTTP ${retry.code}")
                         is JsonFetchOutcome.Failed -> StarsFetchOutcome.Failed(retry.message)

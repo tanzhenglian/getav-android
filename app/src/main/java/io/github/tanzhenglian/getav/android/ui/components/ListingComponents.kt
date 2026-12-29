@@ -71,6 +71,7 @@ fun CatalogSurface(
     val continuation by catalog.continuation.collectAsState()
     val isRetrying by catalog.isRetrying.collectAsState()
     val verificationNonce by catalog.verificationSheetNonce.collectAsState()
+    val hasCatalogWebView by catalog.hasWebViewFlow.collectAsState()
 
     var showingSite by remember { mutableStateOf(false) }
     val needsVerification = state == CatalogState.Website || continuation == CatalogContinuationState.Verify
@@ -100,6 +101,13 @@ fun CatalogSurface(
     }
 
     Box(modifier = Modifier.fillMaxSize().background(Ink)) {
+        // 非首页列表/目录回退到独立 WebView 加载时，挂载在不透明底层避免 Chromium 脱离窗口挂起
+        if (!catalog.isRecommendationFeed && hasCatalogWebView && !showingSite) {
+            WebViewContainer(
+                webView = catalog.webView,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
         Box(modifier = Modifier.fillMaxSize().background(Ink)) {
             when {
                 state == CatalogState.Website && !hasPreviousRecommendations -> {
@@ -123,11 +131,7 @@ fun CatalogSurface(
                     } else {
                         LoadErrorView(
                             message = (state as CatalogState.Error).message,
-                            onRetry = { catalog.open() },
-                            onVerifySite = {
-                                catalog.openSiteVerification()
-                                showingSite = true
-                            }
+                            onRetry = { catalog.open() }
                         )
                     }
                 }
@@ -386,15 +390,22 @@ fun LoadErrorView(
                 textAlign = TextAlign.Center
             )
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                OutlinedButton(onClick = onRetry) {
-                    Text("重新载入")
-                }
                 if (onVerifySite != null) {
+                    OutlinedButton(onClick = onRetry) {
+                        Text("重新载入")
+                    }
                     Button(
                         onClick = onVerifySite,
                         colors = ButtonDefaults.buttonColors(containerColor = Rose, contentColor = Color(0xFF2A0014))
                     ) {
                         Text("站点验证")
+                    }
+                } else {
+                    Button(
+                        onClick = onRetry,
+                        colors = ButtonDefaults.buttonColors(containerColor = Rose, contentColor = Color(0xFF2A0014))
+                    ) {
+                        Text("重新载入")
                     }
                 }
             }

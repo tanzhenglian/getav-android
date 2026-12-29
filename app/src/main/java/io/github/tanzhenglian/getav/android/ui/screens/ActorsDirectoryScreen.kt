@@ -93,6 +93,7 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -104,6 +105,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import coil3.compose.AsyncImage
+import coil3.request.ImageRequest
 import io.github.tanzhenglian.getav.android.data.ActorActiveFilter
 import io.github.tanzhenglian.getav.android.data.ActorAgeFilter
 import io.github.tanzhenglian.getav.android.data.ActorBustFilter
@@ -115,13 +118,13 @@ import io.github.tanzhenglian.getav.android.data.ActorLetterGroup
 import io.github.tanzhenglian.getav.android.data.ActorSortMode
 import io.github.tanzhenglian.getav.android.data.ActorsDirectoryStore
 import io.github.tanzhenglian.getav.android.data.ActorsDirectoryUiState
+import io.github.tanzhenglian.getav.android.data.CoverCache
 import io.github.tanzhenglian.getav.android.data.FilmLibrary
 import io.github.tanzhenglian.getav.android.data.Site
 import io.github.tanzhenglian.getav.android.model.CatalogLink
 import io.github.tanzhenglian.getav.android.model.CatalogPage
 import io.github.tanzhenglian.getav.android.ui.components.ActiveFilterChipsRow
 import io.github.tanzhenglian.getav.android.ui.components.CenteredVerificationOverlay
-import io.github.tanzhenglian.getav.android.ui.components.CoverImage
 import io.github.tanzhenglian.getav.android.ui.components.EmptyStateView
 import io.github.tanzhenglian.getav.android.ui.components.FilterOptionGroup
 import io.github.tanzhenglian.getav.android.ui.components.FilterOptionPill
@@ -174,7 +177,7 @@ fun ActorsDirectoryScreen(
     val sessionState by sessionCatalog.state.collectAsState()
     val hasSessionWebView by sessionCatalog.hasWebViewFlow.collectAsState()
 
-    var searchQuery by remember { mutableStateOf("") }
+    var searchQuery by remember { mutableStateOf(ActorsDirectoryStore.savedSearchQuery) }
     var searchFocused by remember { mutableStateOf(false) }
     var searchBarCollapsed by remember { mutableStateOf(false) }
     var showingFilterSheet by remember { mutableStateOf(false) }
@@ -182,8 +185,14 @@ fun ActorsDirectoryScreen(
     var isPullRefreshing by remember { mutableStateOf(false) }
     var scrubbingLetter by remember { mutableStateOf<String?>(null) }
 
-    val feedGridState = rememberLazyGridState()
-    val alphabetGridState = rememberLazyGridState()
+    val feedGridState = rememberLazyGridState(
+        initialFirstVisibleItemIndex = ActorsDirectoryStore.savedFeedScrollIndex,
+        initialFirstVisibleItemScrollOffset = ActorsDirectoryStore.savedFeedScrollOffset
+    )
+    val alphabetGridState = rememberLazyGridState(
+        initialFirstVisibleItemIndex = ActorsDirectoryStore.savedAlphabetScrollIndex,
+        initialFirstVisibleItemScrollOffset = ActorsDirectoryStore.savedAlphabetScrollOffset
+    )
     val trimmedSearch = searchQuery.trim()
     val isSearching = trimmedSearch.isNotEmpty()
 
@@ -233,9 +242,9 @@ fun ActorsDirectoryScreen(
         }
     }
 
-    // 静默会话预热：当 /api/stars 缺少同源 Cookie 时在后台用隐藏 WebView 加载 /zh/stars
-    LaunchedEffect(uiState.sessionWarmupNonce) {
-        if (uiState.sessionWarmupNonce <= 0L) return@LaunchedEffect
+    // 静默会话预热：仅在当前确实处于 warmingUpSession 状态时执行，避免返回演员页时因历史 nonce 重复预热
+    LaunchedEffect(uiState.sessionWarmupNonce, uiState.warmingUpSession) {
+        if (!uiState.warmingUpSession || uiState.sessionWarmupNonce <= 0L) return@LaunchedEffect
         ActorsDirectoryStore.detachSessionWebView()
         val isFresh = !sessionCatalog.hasWebView && sessionCatalog.state.value == CatalogState.Loading
         sessionCatalog.activate()
@@ -272,10 +281,24 @@ fun ActorsDirectoryScreen(
     }
 
     LaunchedEffect(searchQuery, searchScript, uiState.filters, activeHost) {
+        ActorsDirectoryStore.savedSearchQuery = searchQuery
         ActorsDirectoryStore.updateSearch(searchQuery, searchScript)
         if (searchQuery.trim().isNotEmpty()) {
             searchBarCollapsed = false
         }
+    }
+
+    fun openCollectionPreservingState(target: CatalogLink) {
+        ActorsDirectoryStore.savedSearchQuery = searchQuery
+        ActorsDirectoryStore.saveFeedScrollPosition(
+            feedGridState.firstVisibleItemIndex,
+            feedGridState.firstVisibleItemScrollOffset
+        )
+        ActorsDirectoryStore.saveAlphabetScrollPosition(
+            alphabetGridState.firstVisibleItemIndex,
+            alphabetGridState.firstVisibleItemScrollOffset
+        )
+        onOpenCollection(target)
     }
 
     fun openSiteFilmSearch(keyword: String) {
@@ -284,7 +307,7 @@ fun ActorsDirectoryScreen(
         keyboard?.hide()
         val encoded = URLEncoder.encode(clean, Charsets.UTF_8.name()).replace("+", "%20")
         val url = "${Site.homeUrl.trimEnd('/')}/search?q=$encoded"
-        onOpenCollection(CatalogLink(name = "搜索：$clean", url = url))
+        openCollectionPreservingState(CatalogLink(name = "搜索：$clean", url = url))
     }
 
     fun openManualVerification() {
@@ -385,7 +408,7 @@ fun ActorsDirectoryScreen(
                             },
                             onVerifySite = ::openManualVerification,
                             onResetFilters = { ActorsDirectoryStore.applyFilters(ActorFilterState()) },
-                            onOpenActor = onOpenCollection
+                            onOpenActor = ::openCollectionPreservingState
                         )
                     } else {
                         ActorStandardFeedArea(
@@ -407,7 +430,7 @@ fun ActorsDirectoryScreen(
                             },
                             onVerifySite = ::openManualVerification,
                             onResetFilters = { ActorsDirectoryStore.applyFilters(ActorFilterState()) },
-                            onOpenActor = onOpenCollection
+                            onOpenActor = ::openCollectionPreservingState
                         )
                     }
 
@@ -435,7 +458,7 @@ fun ActorsDirectoryScreen(
                                 ActorsDirectoryStore.applyFilters(ActorFilterState())
                                 ActorsDirectoryStore.updateSearch(trimmedSearch, searchScript)
                             },
-                            onOpenActor = onOpenCollection,
+                            onOpenActor = ::openCollectionPreservingState,
                             onOpenSiteSearch = { openSiteFilmSearch(trimmedSearch) }
                         )
                     }
@@ -643,10 +666,11 @@ private fun ActorStandardFeedArea(
             LoadingView(label = "正在读取演员列表")
         }
         uiState.feedError != null && uiState.feedActors.isEmpty() -> {
+            val needsManualVerify = uiState.feedError.contains("站点验证") || uiState.feedError.contains("拒绝接口访问")
             LoadErrorView(
                 message = uiState.feedError,
                 onRetry = onRetry,
-                onVerifySite = onVerifySite
+                onVerifySite = if (needsManualVerify) onVerifySite else null
             )
         }
         uiState.feedActors.isEmpty() -> {
@@ -734,10 +758,11 @@ private fun ActorAlphabetArea(
             LoadingView(label = "正在建立 A-Z 姓氏索引")
         }
         uiState.alphabetError != null && uiState.alphabetSections.isEmpty() -> {
+            val needsManualVerify = uiState.alphabetError.contains("站点验证") || uiState.alphabetError.contains("拒绝接口访问")
             LoadErrorView(
                 message = uiState.alphabetError,
                 onRetry = onRetry,
-                onVerifySite = onVerifySite
+                onVerifySite = if (needsManualVerify) onVerifySite else null
             )
         }
         uiState.alphabetSections.isEmpty() -> {
@@ -904,7 +929,7 @@ private fun AlphabetIndexBanner(
                     modifier = Modifier.size(14.dp)
                 )
                 Text(
-                    text = "正在完善目录 $synced/${uiState.alphabetTotal}",
+                    text = "正在低速加载 $synced/${uiState.alphabetTotal}…",
                     fontSize = 12.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1
@@ -951,13 +976,13 @@ private fun AlphabetIndexBanner(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "已加载部分目录（${uiState.alphabetActors.size}/${uiState.alphabetTotal} 位）",
+                    text = "已加载 ${uiState.alphabetActors.size}/${uiState.alphabetTotal} 位 · 防限流按需分批加载",
                     fontSize = 12.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.weight(1f)
                 )
                 Text(
-                    text = "继续补全",
+                    text = "加载更多",
                     fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = Rose
@@ -987,11 +1012,26 @@ private fun ActorSearchResultsOverlay(
     onOpenSiteSearch: () -> Unit
 ) {
     val pureAscii = remember(query) { ActorDirectoryHelper.isPureAsciiQuery(query) }
+    val localOnlyShortAscii = pureAscii && query.length <= 2
+    val totalKnownActors = maxOf(uiState.alphabetTotal, uiState.feedTotal, localPoolCount)
 
+    // 拦截搜索覆盖层的全部未消费点击与拖动事件，彻底防止触摸穿透到底层目录与右侧 A-Z 索引条
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(Ink)
+            .pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        event.changes.forEach { change ->
+                            if (!change.isConsumed) {
+                                change.consume()
+                            }
+                        }
+                    }
+                }
+            }
     ) {
         if (results.isEmpty() && !uiState.searchLoading) {
             Column(
@@ -1015,8 +1055,16 @@ private fun ActorSearchResultsOverlay(
                     textAlign = TextAlign.Center
                 )
                 Spacer(modifier = Modifier.height(6.dp))
+                val emptyHint = when {
+                    !uiState.searchError.isNullOrEmpty() -> uiState.searchError
+                    localOnlyShortAscii && totalKnownActors > localPoolCount ->
+                        "两字符拼音与首字母仅匹配已加载的 $localPoolCount/$totalKnownActors 位演员，输入中文可检索全库演员。"
+                    localOnlyShortAscii ->
+                        "两字符拼音与首字母仅匹配已加载的 $localPoolCount 位演员，输入中文可检索全库演员。"
+                    else -> "试试更换关键词、简繁体或清空部分筛选条件。"
+                }
                 Text(
-                    text = uiState.searchError ?: "试试更换关键词、简繁体或清空部分筛选条件。",
+                    text = emptyHint,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center
@@ -1074,9 +1122,21 @@ private fun ActorSearchResultsOverlay(
                                 )
                             }
                         }
-                        if (pureAscii) {
+                        if (!uiState.searchError.isNullOrEmpty()) {
                             Text(
-                                text = "拼音与首字母仅匹配已加载的 $localPoolCount 位，输入中文可检索全库演员。",
+                                text = "全库搜索提示：${uiState.searchError}",
+                                fontSize = 11.sp,
+                                color = Rose
+                            )
+                        }
+                        if (pureAscii) {
+                            val scopeText = if (totalKnownActors > localPoolCount) {
+                                "拼音与首字母仅匹配已加载的 $localPoolCount/$totalKnownActors 位，输入中文可检索全库演员。"
+                            } else {
+                                "拼音与首字母仅匹配已加载的 $localPoolCount 位，输入中文可检索全库演员。"
+                            }
+                            Text(
+                                text = scopeText,
                                 fontSize = 11.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f)
                             )
@@ -1189,6 +1249,7 @@ private fun ActorAvatarCard(
     actor: CatalogLink,
     onClick: () -> Unit
 ) {
+    val context = LocalContext.current
     val initial = actor.name.trim().firstOrNull()?.toString()
     Column(
         modifier = Modifier
@@ -1202,19 +1263,11 @@ private fun ActorAvatarCard(
                 .size(78.dp)
                 .aspectRatio(1f)
                 .clip(CircleShape)
-                .background(
-                    if (actor.portrait == null) Rose.copy(alpha = 0.16f)
-                    else Color.White.copy(alpha = 0.10f)
-                ),
+                .background(Rose.copy(alpha = 0.16f)),
             contentAlignment = Alignment.Center
         ) {
-            if (!actor.portrait.isNullOrEmpty()) {
-                CoverImage(
-                    url = actor.portrait,
-                    modifier = Modifier.fillMaxSize(),
-                    showFallbackIcon = false
-                )
-            } else if (!initial.isNullOrEmpty()) {
+            // 底层常驻玫红姓氏首字兜底，头像加载中或 404 时不会出现空白圆圈
+            if (!initial.isNullOrEmpty()) {
                 Text(
                     text = initial,
                     fontSize = 24.sp,
@@ -1227,6 +1280,20 @@ private fun ActorAvatarCard(
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.size(30.dp)
+                )
+            }
+            if (!actor.portrait.isNullOrEmpty()) {
+                val request = remember(actor.portrait) {
+                    ImageRequest.Builder(context)
+                        .data(actor.portrait)
+                        .build()
+                }
+                AsyncImage(
+                    model = request,
+                    imageLoader = CoverCache.imageLoader,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
                 )
             }
         }

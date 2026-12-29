@@ -112,6 +112,7 @@ open class WebSession(
     protected open fun onNavigationCommitted(url: String?) {}
     protected open fun onNavigationFinished(url: String?) {}
     protected open fun onNavigationFailed(description: String, isNetworkError: Boolean) {}
+    protected open fun onMainFrameHttpError(statusCode: Int, url: String?) {}
     protected open fun onPageReadyMessage(url: String) {}
     protected open fun onFilmRecommendationsMessage(path: String) {}
     protected open fun onFilmFrameMessage(slot: String) {}
@@ -245,6 +246,15 @@ open class WebSession(
             CookieManager.getInstance().flush()
             injectFallbackScriptsIfNeeded(view)
             onNavigationFinished(currentUrl)
+        }
+
+        override fun onReceivedHttpError(
+            view: WebView,
+            request: WebResourceRequest,
+            errorResponse: WebResourceResponse
+        ) {
+            if (isDestroyed || !request.isForMainFrame) return
+            onMainFrameHttpError(errorResponse.statusCode, request.url?.toString())
         }
 
         override fun onReceivedError(
