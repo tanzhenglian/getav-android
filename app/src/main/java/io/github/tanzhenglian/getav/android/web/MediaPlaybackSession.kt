@@ -146,6 +146,13 @@ object MediaPlaybackDecisions {
         return PlayerHttpRecovery.Generic
     }
 
+    fun shouldUseFastStart480p(
+        selectedQuality: VideoQualitySelection,
+        excerptLengthSec: Double?
+    ): Boolean {
+        return excerptLengthSec == null && selectedQuality == VideoQualitySelection.Highest
+    }
+
     fun shouldDisableMedia3Retry(error: Throwable?): Boolean {
         val (status, body) = findHttpError(error) ?: return false
         return when (classifyHttpRecovery(status, body)) {
@@ -349,7 +356,7 @@ class MediaPlaybackSession(
     private val _videoQualityOptions = MutableStateFlow<List<VideoQualityOption>>(emptyList())
     val videoQualityOptions: StateFlow<List<VideoQualityOption>> = _videoQualityOptions.asStateFlow()
 
-    private val _selectedQuality = MutableStateFlow<VideoQualitySelection>(VideoQualitySelection.Auto)
+    private val _selectedQuality = MutableStateFlow<VideoQualitySelection>(VideoQualitySelection.Highest)
     val selectedQuality: StateFlow<VideoQualitySelection> = _selectedQuality.asStateFlow()
 
     private val _activeVideoHeight = MutableStateFlow<Int?>(null)
@@ -377,6 +384,8 @@ class MediaPlaybackSession(
     private var resolvingJob: Job? = null
     private var timeoutJob: Job? = null
     private var timelineJob: Job? = null
+    private var fastStartUpgradeJob: Job? = null
+    private var fastStartBoostActive: Boolean = false
 
     init {
         val adaptiveSelectionFactory = AdaptiveTrackSelection.Factory(
@@ -390,10 +399,9 @@ class MediaPlaybackSession(
                 buildUponParameters()
                     .setMaxVideoSize(Int.MAX_VALUE, Int.MAX_VALUE)
                     .setMaxVideoBitrate(Int.MAX_VALUE)
-                    .setForceHighestSupportedBitrate(false)
+                    .setForceHighestSupportedBitrate(true)
             )
         }
-        // 默认低估初始带宽（1.5 Mbps），优先拉取 360p/480p 首片快速出画面，测出实际网速后再平滑升至高清/4K
         val bandwidthMeter = DefaultBandwidthMeter.Builder(appContext)
             .setInitialBitrateEstimate(FAST_START_INITIAL_BITRATE_BPS)
             .build()
@@ -495,6 +503,7 @@ class MediaPlaybackSession(
                     timeoutJob?.cancel()
                     _status.value = "正在播放"
                     _hasPlayed.value = true
+                    scheduleFastStartUpgradeIfNeeded()
                 } else if (player.playbackState == Player.STATE_READY) {
                     playingSinceMs = null
                     _buffering.value = false
@@ -556,8 +565,34 @@ class MediaPlaybackSession(
     }
 
     fun selectVideoQuality(selection: VideoQualitySelection) {
+        fastStartUpgradeJob?.cancel()
+        fastStartUpgradeJob = null
+        fastStartBoostActive = false
         _selectedQuality.value = selection
         applyTrackSelectionParameters(selection)
+    }
+
+    private fun applyFastStart480pParameters() {
+        val builder = trackSelector.buildUponParameters()
+            .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
+            .setMaxVideoSize(FAST_START_MAX_WIDTH, FAST_START_MAX_HEIGHT)
+            .setMaxVideoBitrate(Int.MAX_VALUE)
+            .setForceHighestSupportedBitrate(true)
+        trackSelector.setParameters(builder)
+    }
+
+    private fun scheduleFastStartUpgradeIfNeeded() {
+        if (!fastStartBoostActive || fastStartUpgradeJob != null) return
+        val currentGen = generation
+        fastStartUpgradeJob = scope.launch {
+            delay(FAST_START_UPGRADE_DELAY_MS)
+            fastStartUpgradeJob = null
+            if (!isActive || !active || generation != currentGen || !fastStartBoostActive) return@launch
+            fastStartBoostActive = false
+            if (_selectedQuality.value == VideoQualitySelection.Highest) {
+                applyTrackSelectionParameters(VideoQualitySelection.Highest)
+            }
+        }
     }
 
     private fun applyTrackSelectionParameters(selection: VideoQualitySelection) {
@@ -926,6 +961,17 @@ class MediaPlaybackSession(
                 .createMediaSource(mediaItem)
         }
 
+        // 最高清模式下首片用 480p 秒开（不进 240p），播放稳住 3 秒后自动切回最高清（1080p/4K）并锁定
+        fastStartUpgradeJob?.cancel()
+        fastStartUpgradeJob = null
+        if (MediaPlaybackDecisions.shouldUseFastStart480p(_selectedQuality.value, excerptLengthSec)) {
+            fastStartBoostActive = true
+            applyFastStart480pParameters()
+        } else {
+            fastStartBoostActive = false
+            applyTrackSelectionParameters(_selectedQuality.value)
+        }
+
         player.setMediaSource(mediaSource)
         player.playbackParameters = PlaybackParameters(currentRate.toFloat())
         if (resumeTime.isFinite() && resumeTime > 0.5 && excerptLengthSec == null) {
@@ -1121,6 +1167,9 @@ class MediaPlaybackSession(
         resolvingJob = null
         timeoutJob?.cancel()
         timeoutJob = null
+        fastStartUpgradeJob?.cancel()
+        fastStartUpgradeJob = null
+        fastStartBoostActive = false
         playingSinceMs = null
         sniffedHls = null
         adPlaying = false
@@ -1129,7 +1178,7 @@ class MediaPlaybackSession(
         _videoQualityOptions.value = emptyList()
         _activeVideoHeight.value = null
         if (_selectedQuality.value is VideoQualitySelection.Fixed) {
-            _selectedQuality.value = VideoQualitySelection.Auto
+            _selectedQuality.value = VideoQualitySelection.Highest
         }
         applyTrackSelectionParameters(_selectedQuality.value)
         _playing.value = false
@@ -1159,10 +1208,13 @@ class MediaPlaybackSession(
 
     companion object {
         private const val SYNTHETIC_MASTER_URL = "https://getav-master.invalid/master.m3u8"
-        private const val FAST_START_INITIAL_BITRATE_BPS = 1_500_000L
-        private const val MIN_DURATION_FOR_QUALITY_INCREASE_MS = 6_000
+        private const val FAST_START_MAX_WIDTH = 854
+        private const val FAST_START_MAX_HEIGHT = 480
+        private const val FAST_START_UPGRADE_DELAY_MS = 3_000L
+        private const val FAST_START_INITIAL_BITRATE_BPS = 2_500_000L
+        private const val MIN_DURATION_FOR_QUALITY_INCREASE_MS = 3_000
         private const val MAX_DURATION_FOR_QUALITY_DECREASE_MS = 20_000
         private const val MIN_DURATION_TO_RETAIN_AFTER_DISCARD_MS = 20_000
-        private const val ABR_BANDWIDTH_FRACTION = 0.75f
+        private const val ABR_BANDWIDTH_FRACTION = 0.85f
     }
 }
