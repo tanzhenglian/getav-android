@@ -135,14 +135,14 @@
     if (!sources.length) return null;
 
     const qualitySpec = {
-      "4k": {height: 2160, width: 3840, bandwidth: 15000000, name: "4K"},
-      "2160p": {height: 2160, width: 3840, bandwidth: 15000000, name: "2160p"},
-      "1440p": {height: 1440, width: 2560, bandwidth: 9000000, name: "1440p"},
-      "1080p": {height: 1080, width: 1920, bandwidth: 6000000, name: "1080p"},
-      "720p": {height: 720, width: 1280, bandwidth: 3000000, name: "720p"},
-      "480p": {height: 480, width: 854, bandwidth: 1000000, name: "480p"},
-      "360p": {height: 360, width: 640, bandwidth: 700000, name: "360p"},
-      "240p": {height: 240, width: 426, bandwidth: 400000, name: "240p"}
+      "4k": {height: 2160, width: 3840, bandwidth: 4500000, name: "4K"},
+      "2160p": {height: 2160, width: 3840, bandwidth: 4500000, name: "2160p"},
+      "1440p": {height: 1440, width: 2560, bandwidth: 2600000, name: "1440p"},
+      "1080p": {height: 1080, width: 1920, bandwidth: 1400000, name: "1080p"},
+      "720p": {height: 720, width: 1280, bandwidth: 850000, name: "720p"},
+      "480p": {height: 480, width: 854, bandwidth: 450000, name: "480p"},
+      "360p": {height: 360, width: 640, bandwidth: 300000, name: "360p"},
+      "240p": {height: 240, width: 426, bandwidth: 180000, name: "240p"}
     };
 
     // 按版本前缀（如 uc-u / cn / raw / 4k）分组，选中最高优先级的版本组（与网站默认播放版本一致）

@@ -17,6 +17,7 @@ import io.github.tanzhenglian.getav.android.web.PlaybackTimeline
 import io.github.tanzhenglian.getav.android.web.PlayerCenterControlState
 import io.github.tanzhenglian.getav.android.web.PlayerHttpRecovery
 import io.github.tanzhenglian.getav.android.web.SiteFetcher
+import io.github.tanzhenglian.getav.android.web.VideoQualitySelection
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -538,6 +539,9 @@ class StarsApiClientAndCacheTest {
                 playWhenReady = true
             )
         )
+        assertTrue(MediaPlaybackDecisions.shouldUseFastStart480p(VideoQualitySelection.Highest, excerptLengthSec = null))
+        assertFalse(MediaPlaybackDecisions.shouldUseFastStart480p(VideoQualitySelection.Auto, excerptLengthSec = null))
+        assertFalse(MediaPlaybackDecisions.shouldUseFastStart480p(VideoQualitySelection.Highest, excerptLengthSec = 10.0))
     }
 
     @Test
