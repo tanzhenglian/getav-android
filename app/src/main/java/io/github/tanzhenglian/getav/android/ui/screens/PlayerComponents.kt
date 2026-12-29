@@ -841,24 +841,24 @@ fun InlinePlayerStage(
                                     }
                                 ) {
                                     DropdownMenuItem(
-                                        text = { Text("最高清（默认）") },
-                                        trailingIcon = if (selectedQuality == VideoQualitySelection.Highest) {
-                                            { Icon(Icons.Default.Check, contentDescription = null, tint = Rose) }
-                                        } else null,
-                                        onClick = {
-                                            qualityMenuOpen = false
-                                            session.selectVideoQuality(VideoQualitySelection.Highest)
-                                            scheduleAutoHide()
-                                        }
-                                    )
-                                    DropdownMenuItem(
-                                        text = { Text("自动（自适应）") },
+                                        text = { Text("自动（推荐 · 快速起播）") },
                                         trailingIcon = if (selectedQuality == VideoQualitySelection.Auto) {
                                             { Icon(Icons.Default.Check, contentDescription = null, tint = Rose) }
                                         } else null,
                                         onClick = {
                                             qualityMenuOpen = false
                                             session.selectVideoQuality(VideoQualitySelection.Auto)
+                                            scheduleAutoHide()
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("最高清（始终最高画质）") },
+                                        trailingIcon = if (selectedQuality == VideoQualitySelection.Highest) {
+                                            { Icon(Icons.Default.Check, contentDescription = null, tint = Rose) }
+                                        } else null,
+                                        onClick = {
+                                            qualityMenuOpen = false
+                                            session.selectVideoQuality(VideoQualitySelection.Highest)
                                             scheduleAutoHide()
                                         }
                                     )
