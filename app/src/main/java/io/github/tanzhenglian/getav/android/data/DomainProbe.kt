@@ -2,32 +2,39 @@ package io.github.tanzhenglian.getav.android.data
 
 import android.os.SystemClock
 import android.webkit.CookieManager
+import io.github.tanzhenglian.getav.android.web.SiteFetcher
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
+import java.io.IOException
 import java.io.Reader
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.coroutines.coroutineContext
+import kotlin.coroutines.resume
 
 enum class DomainProbeStatus {
     AVAILABLE,
     UNREACHABLE,
     VERIFICATION_REQUIRED,
+    RATE_LIMITED,
     INVALID_PAGE
 }
 
@@ -90,6 +97,10 @@ object DomainProbe {
         bodySample: String,
         elapsedMs: Long
     ): Pair<DomainProbeStatus, Long?> {
+        // 优先识别限流与 IP 封禁页（含 HTTP 200 返回封禁提示的场景），绝不将其误判为可用站点
+        if (statusCode == 429 || SiteFetcher.isIpBannedBody(bodySample)) {
+            return DomainProbeStatus.RATE_LIMITED to null
+        }
         val lowerBody = bodySample.lowercase(Locale.ROOT)
         val isCfHeader = cfMitigatedHeader?.contains("challenge", ignoreCase = true) == true
         val hasChallengeMarker = challengeMarkers.any { lowerBody.contains(it) }
@@ -147,17 +158,37 @@ object DomainProbe {
             if (!cookie.isNullOrEmpty()) {
                 reqBuilder.header("Cookie", cookie)
             }
-            okHttp.newCall(reqBuilder.build()).execute().use { resp ->
-                val cfMitigated = resp.header("cf-mitigated")
-                val bodySample = readPrefix(resp.body?.charStream(), MAX_BODY_READ_CHARS)
-                val elapsed = SystemClock.elapsedRealtime() - startedMs
-                val (status, latency) = classifyHttpResponse(
-                    statusCode = resp.code,
-                    cfMitigatedHeader = cfMitigated,
-                    bodySample = bodySample,
-                    elapsedMs = elapsed
-                )
-                DomainProbeResult(host = normalized, status = status, latencyMs = latency)
+            val call = okHttp.newCall(reqBuilder.build())
+            suspendCancellableCoroutine { cont ->
+                cont.invokeOnCancellation { call.cancel() }
+                call.enqueue(object : Callback {
+                    override fun onFailure(call: Call, e: IOException) {
+                        if (!cont.isActive) return
+                        cont.resume(DomainProbeResult(host = normalized, status = DomainProbeStatus.UNREACHABLE, latencyMs = null))
+                    }
+
+                    override fun onResponse(call: Call, response: Response) {
+                        val result = try {
+                            response.use { resp ->
+                                val cfMitigated = resp.header("cf-mitigated")
+                                val bodySample = readPrefix(resp.body?.charStream(), MAX_BODY_READ_CHARS)
+                                val elapsed = SystemClock.elapsedRealtime() - startedMs
+                                val (status, latency) = classifyHttpResponse(
+                                    statusCode = resp.code,
+                                    cfMitigatedHeader = cfMitigated,
+                                    bodySample = bodySample,
+                                    elapsedMs = elapsed
+                                )
+                                DomainProbeResult(host = normalized, status = status, latencyMs = latency)
+                            }
+                        } catch (_: Throwable) {
+                            DomainProbeResult(host = normalized, status = DomainProbeStatus.UNREACHABLE, latencyMs = null)
+                        }
+                        if (cont.isActive) {
+                            cont.resume(result)
+                        }
+                    }
+                })
             }
         } catch (_: Throwable) {
             DomainProbeResult(host = normalized, status = DomainProbeStatus.UNREACHABLE, latencyMs = null)
@@ -324,6 +355,7 @@ class DomainProbeCoordinator(
 
     private var activeProbeJob: Job? = null
     private val probeTokenSeq = AtomicLong(0L)
+    private val probeMutex = Mutex()
 
     fun selectManual(host: String): Boolean {
         cancelProbing()
@@ -392,23 +424,27 @@ class DomainProbeCoordinator(
         }
         val token = probeTokenSeq.incrementAndGet()
         activeProbeJob?.cancel()
+        _probeResults.value = emptyMap()
         _isProbing.value = true
         _notice.value = null
         val job = scope.launch {
             try {
-                val fetched = withContext(probeDispatcher) { directoryFetcher() }
-                if (!isActive || probeTokenSeq.get() != token || fetched.isEmpty()) return@launch
-                val updated = updateOfficialDomainsAction(fetched)
-                if (updated.isEmpty()) return@launch
-                val stillAuto = getSelectionMode() == DomainSelectionMode.AUTO
-                if (!stillAuto || getSelectionGeneration() != gen) return@launch
-                runProbeAndMaybeApply(
-                    hosts = updated.map { it.host },
-                    generation = gen,
-                    token = token,
-                    allowAutoSwitch = true,
-                    canApplyNow = canApplyNow
-                )
+                probeMutex.withLock {
+                    if (!isActive || probeTokenSeq.get() != token) return@withLock
+                    val fetched = withContext(probeDispatcher) { directoryFetcher() }
+                    if (!isActive || probeTokenSeq.get() != token || fetched.isEmpty()) return@withLock
+                    val updated = updateOfficialDomainsAction(fetched)
+                    if (updated.isEmpty()) return@withLock
+                    val stillAuto = getSelectionMode() == DomainSelectionMode.AUTO
+                    if (!stillAuto || getSelectionGeneration() != gen) return@withLock
+                    runProbeAndMaybeApply(
+                        hosts = updated.map { it.host },
+                        generation = gen,
+                        token = token,
+                        allowAutoSwitch = true,
+                        canApplyNow = canApplyNow
+                    )
+                }
             } finally {
                 if (probeTokenSeq.get() == token) {
                     _isProbing.value = false
@@ -433,17 +469,22 @@ class DomainProbeCoordinator(
     ): Job {
         val token = probeTokenSeq.incrementAndGet()
         activeProbeJob?.cancel()
+        _probeResults.value = emptyMap()
         _isProbing.value = true
         _notice.value = null
         val job = scope.launch {
             try {
-                runProbeAndMaybeApply(
-                    hosts = hosts,
-                    generation = generation,
-                    token = token,
-                    allowAutoSwitch = allowAutoSwitch,
-                    canApplyNow = canApplyNow
-                )
+                // 使用互斥锁确保前一轮在途测速彻底退出后新一轮才开始，彻底杜绝跨轮并发重叠
+                probeMutex.withLock {
+                    if (!coroutineContext.isActive || probeTokenSeq.get() != token) return@withLock
+                    runProbeAndMaybeApply(
+                        hosts = hosts,
+                        generation = generation,
+                        token = token,
+                        allowAutoSwitch = allowAutoSwitch,
+                        canApplyNow = canApplyNow
+                    )
+                }
             } finally {
                 if (probeTokenSeq.get() == token) {
                     _isProbing.value = false
@@ -462,19 +503,27 @@ class DomainProbeCoordinator(
         canApplyNow: () -> Boolean
     ) {
         val resultsMap = LinkedHashMap<String, DomainProbeResult>()
-        coroutineScope {
-            val deferreds = hosts.map { host ->
-                async(probeDispatcher) {
-                    prober(host)
-                }
+        var hitRateLimit = false
+        // 严格串行逐个探测各官方域名，遇到 429/IP 封禁立刻停止剩余探测且不自动换站刷新首页
+        for (host in hosts) {
+            if (!coroutineContext.isActive || probeTokenSeq.get() != token) return
+            val res = withContext(probeDispatcher) {
+                prober(host)
             }
-            val completed = deferreds.awaitAll()
-            for (res in completed) {
-                resultsMap[res.host] = res
+            if (!coroutineContext.isActive || probeTokenSeq.get() != token) return
+            resultsMap[res.host] = res
+            _probeResults.value = _probeResults.value + (res.host to res)
+            if (res.status == DomainProbeStatus.RATE_LIMITED) {
+                hitRateLimit = true
+                break
             }
         }
         if (!coroutineContext.isActive || probeTokenSeq.get() != token) return
-        _probeResults.value = _probeResults.value + resultsMap
+
+        if (hitRateLimit) {
+            _notice.value = "当前 IP 访问受限，已停止继续测速，请切换网络或代理节点后重试。"
+            return
+        }
 
         val best = DomainProbe.selectFastestAvailable(hosts, resultsMap)
         if (best != null) {

@@ -71,6 +71,7 @@ fun CatalogSurface(
     val continuation by catalog.continuation.collectAsState()
     val isRetrying by catalog.isRetrying.collectAsState()
     val verificationNonce by catalog.verificationSheetNonce.collectAsState()
+    val hasCatalogWebView by catalog.hasWebViewFlow.collectAsState()
 
     var showingSite by remember { mutableStateOf(false) }
     val needsVerification = state == CatalogState.Website || continuation == CatalogContinuationState.Verify
@@ -100,14 +101,13 @@ fun CatalogSurface(
     }
 
     Box(modifier = Modifier.fillMaxSize().background(Ink)) {
-        // 锚点首页 WebView 置于不透明底层，保持正常可见态避免 Chromium 节流，且被前景 Ink 完整遮挡无残影
-        if (catalog.isRecommendationFeed && !showingSite) {
+        // 非首页列表/目录回退到独立 WebView 加载时，挂载在不透明底层避免 Chromium 脱离窗口挂起
+        if (!catalog.isRecommendationFeed && hasCatalogWebView && !showingSite) {
             WebViewContainer(
                 webView = catalog.webView,
                 modifier = Modifier.fillMaxSize()
             )
         }
-
         Box(modifier = Modifier.fillMaxSize().background(Ink)) {
             when {
                 state == CatalogState.Website && !hasPreviousRecommendations -> {
@@ -131,11 +131,7 @@ fun CatalogSurface(
                     } else {
                         LoadErrorView(
                             message = (state as CatalogState.Error).message,
-                            onRetry = { catalog.open() },
-                            onVerifySite = {
-                                catalog.openSiteVerification()
-                                showingSite = true
-                            }
+                            onRetry = { catalog.open() }
                         )
                     }
                 }
@@ -234,9 +230,12 @@ fun ListingOptionsButton(
     controls: ListingControls?,
     currentPage: Int,
     onSort: (CatalogLink) -> Unit,
-    onJump: (Int) -> Unit
+    onJump: (Int) -> Unit,
+    showSorts: Boolean = true
 ) {
-    if (controls == null || (controls.sorts.isEmpty() && controls.pageURL == null)) return
+    val hasSorts = showSorts && controls?.sorts?.isNotEmpty() == true
+    val hasJump = controls?.pageURL != null
+    if (controls == null || (!hasSorts && !hasJump)) return
 
     var menuExpanded by remember { mutableStateOf(false) }
     var showingJump by remember { mutableStateOf(false) }
@@ -250,7 +249,7 @@ fun ListingOptionsButton(
             expanded = menuExpanded,
             onDismissRequest = { menuExpanded = false }
         ) {
-            if (controls.sorts.isNotEmpty()) {
+            if (hasSorts) {
                 DropdownMenuItem(
                     text = {
                         Text(
@@ -276,10 +275,10 @@ fun ListingOptionsButton(
                     )
                 }
             }
-            if (controls.sorts.isNotEmpty() && controls.pageURL != null) {
+            if (hasSorts && hasJump) {
                 HorizontalDivider()
             }
-            if (controls.pageURL != null) {
+            if (hasJump) {
                 DropdownMenuItem(
                     text = { Text("跳至页码（当前第 $currentPage 页）") },
                     leadingIcon = { Icon(Icons.Default.Tag, contentDescription = null) },
@@ -391,15 +390,22 @@ fun LoadErrorView(
                 textAlign = TextAlign.Center
             )
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                OutlinedButton(onClick = onRetry) {
-                    Text("重新载入")
-                }
                 if (onVerifySite != null) {
+                    OutlinedButton(onClick = onRetry) {
+                        Text("重新载入")
+                    }
                     Button(
                         onClick = onVerifySite,
                         colors = ButtonDefaults.buttonColors(containerColor = Rose, contentColor = Color(0xFF2A0014))
                     ) {
                         Text("站点验证")
+                    }
+                } else {
+                    Button(
+                        onClick = onRetry,
+                        colors = ButtonDefaults.buttonColors(containerColor = Rose, contentColor = Color(0xFF2A0014))
+                    ) {
+                        Text("重新载入")
                     }
                 }
             }

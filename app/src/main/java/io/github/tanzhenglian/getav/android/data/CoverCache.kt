@@ -21,6 +21,7 @@ import io.github.tanzhenglian.getav.android.model.CatalogLink
 import io.github.tanzhenglian.getav.android.model.Film
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
 import okio.Path.Companion.toOkioPath
 import org.aomedia.avif.android.AvifDecoder
@@ -49,7 +50,12 @@ object CoverCache {
         appContext = context.applicationContext
         cacheDir = File(appContext.cacheDir, IMAGE_CACHE_DIR)
 
+        val imageDispatcher = Dispatcher().apply {
+            maxRequests = 8
+            maxRequestsPerHost = 2
+        }
         val okHttp = OkHttpClient.Builder()
+            .dispatcher(imageDispatcher)
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(20, TimeUnit.SECONDS)
             .addInterceptor { chain ->
@@ -119,7 +125,8 @@ object CoverCache {
     suspend fun cacheSizeBytes(): Long = withContext(Dispatchers.IO) {
         val imageBytes = if (::cacheDir.isInitialized) directorySize(cacheDir) else 0L
         val snapshotBytes = HomeSnapshot.fileSizeBytes()
-        imageBytes + snapshotBytes
+        val actorBytes = ActorDirectoryCache.fileSizeBytes()
+        imageBytes + snapshotBytes + actorBytes
     }
 
     suspend fun clearAllCaches() = withContext(Dispatchers.IO) {
@@ -129,6 +136,8 @@ object CoverCache {
             imageLoader.diskCache?.clear()
         }
         HomeSnapshot.clear()
+        ActorDirectoryCache.clear()
+        ActorsDirectoryStore.clearMemoryCache()
     }
 
     private fun directorySize(dir: File): Long {

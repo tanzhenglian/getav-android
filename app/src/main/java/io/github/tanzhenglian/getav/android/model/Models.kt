@@ -201,6 +201,7 @@ data class ListingPayload(
     val emptyResults: Boolean? = null,
     val gate: Boolean? = null,
     val gateRect: GateRect? = null,
+    val ipBanned: Boolean? = null,
     val next: String? = null,
     val searchAction: String? = null,
     val searchField: String? = null

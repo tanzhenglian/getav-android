@@ -29,19 +29,17 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.AccessTime
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.FastForward
 import androidx.compose.material.icons.filled.Forward10
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.FullscreenExit
-import androidx.compose.material.icons.filled.HighQuality
 import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PlayCircleOutline
-import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material.icons.filled.Replay10
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Speed
@@ -162,6 +160,8 @@ fun InlinePlayerStage(
     val status by session.status.collectAsState()
     val timeline by session.timeline.collectAsState()
     val playing by session.playing.collectAsState()
+    val buffering by session.buffering.collectAsState()
+    val ended by session.ended.collectAsState()
     val needsSiteConfirmation by session.needsSiteConfirmation.collectAsState()
     val qualityOptions by session.videoQualityOptions.collectAsState()
     val selectedQuality by session.selectedQuality.collectAsState()
@@ -183,7 +183,8 @@ fun InlinePlayerStage(
     }
 
     val canSeek = mode == PlaybackMode.Native && timeline.canSeek
-    val showOverlay = controlsVisible || !playing || mode != PlaybackMode.Native ||
+    // 播放中途自动缓冲时不强制弹出控栏误显“暂停态”，仅在用户暂停、播完、首帧加载或手动点击时常显控栏
+    val showOverlay = controlsVisible || (!playing && !buffering) || mode != PlaybackMode.Native ||
         scrubValue != null || optionsMenuOpen || speedMenuOpen || qualityMenuOpen
 
     fun cancelAutoHide() {
@@ -193,10 +194,10 @@ fun InlinePlayerStage(
 
     fun scheduleAutoHide() {
         cancelAutoHide()
-        if (!playing || mode != PlaybackMode.Native || scrubValue != null) return
+        if ((!playing && !buffering) || mode != PlaybackMode.Native || scrubValue != null) return
         hideJob = coroutineScope.launch {
             delay(3500L)
-            if (playing && scrubValue == null) {
+            if ((playing || buffering) && scrubValue == null) {
                 controlsVisible = false
             }
         }
@@ -216,8 +217,8 @@ fun InlinePlayerStage(
         if (controlsVisible) scheduleAutoHide()
     }
 
-    LaunchedEffect(playing, mode) {
-        if (playing && mode == PlaybackMode.Native) {
+    LaunchedEffect(playing, buffering, mode) {
+        if ((playing || buffering) && mode == PlaybackMode.Native) {
             scheduleAutoHide()
         } else {
             cancelAutoHide()
@@ -514,7 +515,31 @@ fun InlinePlayerStage(
                     }
                 }
             }
-            PlaybackMode.Native, PlaybackMode.WebPlayer -> Unit
+            PlaybackMode.Native -> {
+                if (buffering && !showOverlay) {
+                    Column(
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Color.Black.copy(alpha = 0.62f))
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        CircularProgressIndicator(
+                            color = Color.White,
+                            strokeWidth = 2.5.dp,
+                            modifier = Modifier.size(26.dp)
+                        )
+                        Text(
+                            text = "正在缓冲",
+                            color = Color.White.copy(alpha = 0.92f),
+                            fontSize = 12.sp
+                        )
+                    }
+                }
+            }
+            PlaybackMode.WebPlayer -> Unit
         }
 
         // 控栏浮层
@@ -597,37 +622,11 @@ fun InlinePlayerStage(
                             onDismissRequest = { optionsMenuOpen = false }
                         ) {
                             DropdownMenuItem(
-                                text = { Text("视频清晰度（$qualityBadgeLabel）") },
-                                leadingIcon = { Icon(Icons.Default.HighQuality, contentDescription = null) },
-                                enabled = mode == PlaybackMode.Native,
-                                onClick = {
-                                    optionsMenuOpen = false
-                                    qualityMenuOpen = true
-                                }
-                            )
-                            DropdownMenuItem(
                                 text = { Text("播放速度（${PlayerPreferences.rateLabel(rate)}）") },
                                 leadingIcon = { Icon(Icons.Default.Speed, contentDescription = null) },
                                 onClick = {
                                     optionsMenuOpen = false
                                     speedMenuOpen = true
-                                }
-                            )
-                            DropdownMenuItem(
-                                text = { Text("跳至指定时间") },
-                                leadingIcon = { Icon(Icons.Default.AccessTime, contentDescription = null) },
-                                enabled = canSeek,
-                                onClick = {
-                                    optionsMenuOpen = false
-                                    onShowJump()
-                                }
-                            )
-                            DropdownMenuItem(
-                                text = { Text("切换网页播放器（字幕/版本）") },
-                                leadingIcon = { Icon(Icons.Default.Public, contentDescription = null) },
-                                onClick = {
-                                    optionsMenuOpen = false
-                                    session.switchToWebPlayer()
                                 }
                             )
                             DropdownMenuItem(
@@ -682,22 +681,62 @@ fun InlinePlayerStage(
                             )
                         }
 
-                        IconButton(
-                            onClick = {
-                                session.togglePlayback()
-                                if (session.playing.value) scheduleAutoHide()
-                            },
-                            modifier = Modifier
-                                .size(58.dp)
-                                .clip(CircleShape)
-                                .background(Color.Black.copy(alpha = 0.48f))
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            Icon(
-                                imageVector = if (playing) Icons.Default.Pause else Icons.Default.PlayArrow,
-                                contentDescription = if (playing) "暂停" else "播放",
-                                tint = Color.White,
-                                modifier = Modifier.size(34.dp)
-                            )
+                            IconButton(
+                                enabled = !buffering,
+                                onClick = {
+                                    session.togglePlayback()
+                                    if (session.playing.value || session.buffering.value) scheduleAutoHide()
+                                },
+                                modifier = Modifier
+                                    .size(58.dp)
+                                    .clip(CircleShape)
+                                    .background(Color.Black.copy(alpha = 0.48f))
+                            ) {
+                                when {
+                                    buffering -> {
+                                        CircularProgressIndicator(
+                                            color = Color.White,
+                                            strokeWidth = 2.6.dp,
+                                            modifier = Modifier.size(28.dp)
+                                        )
+                                    }
+                                    ended -> {
+                                        Icon(
+                                            imageVector = Icons.Default.Replay,
+                                            contentDescription = "重新播放",
+                                            tint = Color.White,
+                                            modifier = Modifier.size(32.dp)
+                                        )
+                                    }
+                                    playing -> {
+                                        Icon(
+                                            imageVector = Icons.Default.Pause,
+                                            contentDescription = "暂停",
+                                            tint = Color.White,
+                                            modifier = Modifier.size(34.dp)
+                                        )
+                                    }
+                                    else -> {
+                                        Icon(
+                                            imageVector = Icons.Default.PlayArrow,
+                                            contentDescription = "播放",
+                                            tint = Color.White,
+                                            modifier = Modifier.size(34.dp)
+                                        )
+                                    }
+                                }
+                            }
+                            if (buffering) {
+                                Text(
+                                    text = "正在缓冲",
+                                    color = Color.White.copy(alpha = 0.92f),
+                                    fontSize = 11.sp
+                                )
+                            }
                         }
 
                         IconButton(

@@ -23,6 +23,9 @@ import androidx.webkit.WebViewFeature
 import io.github.tanzhenglian.getav.android.data.Site
 import kotlinx.coroutines.CancellableContinuation
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -79,6 +82,9 @@ open class WebSession(
     var currentUrl: String? = null
         protected set
 
+    private val _hasWebViewFlow = MutableStateFlow(false)
+    val hasWebViewFlow: StateFlow<Boolean> = _hasWebViewFlow.asStateFlow()
+
     val hasWebView: Boolean get() = storage != null
 
     val webView: WebView
@@ -86,6 +92,7 @@ open class WebSession(
             storage?.let { return it }
             val created = createWebView()
             storage = created
+            _hasWebViewFlow.value = true
             onWebViewCreated(created)
             return created
         }
@@ -105,6 +112,7 @@ open class WebSession(
     protected open fun onNavigationCommitted(url: String?) {}
     protected open fun onNavigationFinished(url: String?) {}
     protected open fun onNavigationFailed(description: String, isNetworkError: Boolean) {}
+    protected open fun onMainFrameHttpError(statusCode: Int, url: String?) {}
     protected open fun onPageReadyMessage(url: String) {}
     protected open fun onFilmRecommendationsMessage(path: String) {}
     protected open fun onFilmFrameMessage(slot: String) {}
@@ -238,6 +246,15 @@ open class WebSession(
             CookieManager.getInstance().flush()
             injectFallbackScriptsIfNeeded(view)
             onNavigationFinished(currentUrl)
+        }
+
+        override fun onReceivedHttpError(
+            view: WebView,
+            request: WebResourceRequest,
+            errorResponse: WebResourceResponse
+        ) {
+            if (isDestroyed || !request.isForMainFrame) return
+            onMainFrameHttpError(errorResponse.statusCode, request.url?.toString())
         }
 
         override fun onReceivedError(
@@ -404,6 +421,16 @@ open class WebSession(
         }
     }
 
+    fun unloadToBlank() {
+        mainHandler.post {
+            val wv = storage ?: return@post
+            wv.stopLoading()
+            wv.loadUrl("about:blank")
+            isPageLoading = false
+            hasCommittedDocument = false
+        }
+    }
+
     suspend fun evaluateJsString(script: String): String? = withContext(Dispatchers.Main.immediate) {
         if (isDestroyed || storage == null) return@withContext null
         suspendCancellableCoroutine { cont: CancellableContinuation<String?> ->
@@ -432,6 +459,7 @@ open class WebSession(
                 wv.destroy()
             }
             storage = null
+            _hasWebViewFlow.value = false
         }
     }
 

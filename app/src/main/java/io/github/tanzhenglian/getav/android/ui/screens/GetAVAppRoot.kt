@@ -1,6 +1,7 @@
 package io.github.tanzhenglian.getav.android.ui.screens
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
@@ -40,6 +41,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import io.github.tanzhenglian.getav.android.data.ActorsDirectoryStore
 import io.github.tanzhenglian.getav.android.data.DomainAutoSelector
 import io.github.tanzhenglian.getav.android.data.FilmLibrary
 import io.github.tanzhenglian.getav.android.data.SearchScriptHelper
@@ -47,6 +49,7 @@ import io.github.tanzhenglian.getav.android.data.Site
 import io.github.tanzhenglian.getav.android.model.CatalogLink
 import io.github.tanzhenglian.getav.android.model.CatalogPage
 import io.github.tanzhenglian.getav.android.model.Film
+import io.github.tanzhenglian.getav.android.ui.components.WebViewContainer
 import io.github.tanzhenglian.getav.android.ui.theme.Ink
 import io.github.tanzhenglian.getav.android.ui.theme.InkSurface
 import io.github.tanzhenglian.getav.android.ui.theme.Rose
@@ -80,6 +83,7 @@ fun GetAVAppRoot(
     val lifecycleOwner = LocalLifecycleOwner.current
     val activeHost by Site.activeHostFlow.collectAsState()
     val searchScript by library.searchScript.collectAsState()
+    val homeVerificationPresented by homeCatalog.isVerificationPresented.collectAsState()
 
     var currentTab by remember { mutableStateOf(AppTab.HOME) }
     var homeReselectNonce by remember { mutableLongStateOf(0L) }
@@ -114,7 +118,10 @@ fun GetAVAppRoot(
     fun pop() {
         activePreviewId = null
         if (currentStack.isNotEmpty()) {
-            currentStack.removeAt(currentStack.lastIndex)
+            val removed = currentStack.removeAt(currentStack.lastIndex)
+            if (removed is AppRoute.Directory && removed.page == CatalogPage.ACTORS) {
+                ActorsDirectoryStore.clearViewSessionState()
+            }
         }
     }
 
@@ -153,6 +160,7 @@ fun GetAVAppRoot(
             discoverStack.clear()
             favoritesStack.clear()
             searchStack.clear()
+            ActorsDirectoryStore.handleDomainSwitch()
             homeCatalog.switchHomeDomain(targetHome)
         }
     }
@@ -188,8 +196,17 @@ fun GetAVAppRoot(
         }
     }
 
-    Scaffold(
-        containerColor = Ink,
+    Box(modifier = Modifier.fillMaxSize().background(Ink)) {
+        // 锚点首页 WebView 始终挂载于不透明背景之下，切换 Tab 或进入二级页时不断链、不被 Chromium 节流
+        if (!homeVerificationPresented) {
+            WebViewContainer(
+                webView = homeCatalog.webView,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+
+        Scaffold(
+            containerColor = Ink,
         bottomBar = {
             if (showBottomBar) {
                 NavigationBar(
@@ -261,13 +278,22 @@ fun GetAVAppRoot(
                 }
                 is AppRoute.Directory -> {
                     key(route.link.id, route.page) {
-                        DirectoryScreen(
-                            link = route.link,
-                            page = route.page,
-                            library = library,
-                            onBack = ::pop,
-                            onOpenCollection = { push(AppRoute.Collection(it)) }
-                        )
+                        if (route.page == CatalogPage.ACTORS) {
+                            ActorsDirectoryScreen(
+                                link = route.link,
+                                library = library,
+                                onBack = ::pop,
+                                onOpenCollection = { push(AppRoute.Collection(it)) }
+                            )
+                        } else {
+                            DirectoryScreen(
+                                link = route.link,
+                                page = route.page,
+                                library = library,
+                                onBack = ::pop,
+                                onOpenCollection = { push(AppRoute.Collection(it)) }
+                            )
+                        }
                     }
                 }
                 AppRoute.DomainSettings -> {
@@ -320,4 +346,5 @@ fun GetAVAppRoot(
             }
         }
     }
+}
 }

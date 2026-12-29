@@ -83,7 +83,8 @@ class CatalogSession(
     context: Context,
     url: String = Site.homeUrl,
     val page: CatalogPage = CatalogPage.LISTING,
-    private var fallbackSearchUrl: String? = null
+    private var fallbackSearchUrl: String? = null,
+    private val preferDirectWebView: Boolean = false
 ) : WebSession(
     appContext = context.applicationContext,
     entryUrl = url,
@@ -146,6 +147,9 @@ class CatalogSession(
 
     private val _isRetrying = MutableStateFlow(false)
     val isRetrying: StateFlow<Boolean> = _isRetrying.asStateFlow()
+
+    private val _currentListingUrl = MutableStateFlow(url)
+    val currentListingUrl: StateFlow<String> = _currentListingUrl.asStateFlow()
 
     @Volatile
     var deferHomeReplacement: Boolean = false
@@ -333,10 +337,20 @@ class CatalogSession(
         replaceListing(updatedUrl)
     }
 
+    fun applyListingUrl(url: String) {
+        if (!Site.allows(url)) return
+        if (_currentListingUrl.value == url && _state.value !is CatalogState.Error) return
+        fallbackSearchUrl = null
+        listStartUrl = url
+        _currentListingUrl.value = url
+        open()
+    }
+
     private fun replaceListing(url: String) {
         if (!active || _state.value != CatalogState.Ready || !Site.allows(url)) return
         fallbackSearchUrl = null
         listStartUrl = url
+        _currentListingUrl.value = url
         open()
     }
 
@@ -605,6 +619,7 @@ class CatalogSession(
         _state.value = CatalogState.Loading
 
         val targetUrl = listStartUrl ?: entryUrl
+        _currentListingUrl.value = targetUrl
         when (page) {
             CatalogPage.LISTING, CatalogPage.ACTORS, CatalogPage.TAGS -> {
                 loadLinkPage(targetUrl, ignoreCache = ignoreCache)
@@ -619,7 +634,7 @@ class CatalogSession(
     }
 
     private fun loadLinkPage(url: String, ignoreCache: Boolean) {
-        if (!SiteFetcher.isAvailable) {
+        if (preferDirectWebView || !SiteFetcher.isAvailable) {
             loadUrl(url, ignoreCache = ignoreCache)
             return
         }
@@ -630,9 +645,17 @@ class CatalogSession(
             try {
                 val fetched = SiteFetcher.fetchAndExtract(url, mode)
                 if (!isActive || pageGeneration != gen) return@launch
+                if (fetched?.ipBanned == true) {
+                    reportFailure(SiteFetcher.IP_BANNED_USER_MESSAGE)
+                    return@launch
+                }
                 if (fetched != null) {
                     val decoded = decode(fetched.raw)
                     if (!isActive || pageGeneration != gen) return@launch
+                    if (decoded?.listing?.ipBanned == true) {
+                        reportFailure(SiteFetcher.IP_BANNED_USER_MESSAGE)
+                        return@launch
+                    }
                     if (decoded != null && decoded.listing.gate != true) {
                         if (page == CatalogPage.ACTORS || page == CatalogPage.TAGS) {
                             if (decoded.directory.isNotEmpty() || decoded.listing.empty == true) {
@@ -678,6 +701,10 @@ class CatalogSession(
             try {
                 val fetched = SiteFetcher.fetchAndExtract(url, CatalogPage.DETAIL.mode)
                 if (!isActive || pageGeneration != gen) return@launch
+                if (fetched?.ipBanned == true) {
+                    reportFailure(SiteFetcher.IP_BANNED_USER_MESSAGE)
+                    return@launch
+                }
                 if (fetched != null &&
                     UrlPathHelper.lastPathSegment(fetched.finalUrl).equals(
                         UrlPathHelper.lastPathSegment(entryUrl), ignoreCase = true
@@ -685,6 +712,10 @@ class CatalogSession(
                 ) {
                     val decoded = decode(fetched.raw)
                     if (!isActive || pageGeneration != gen) return@launch
+                    if (decoded?.listing?.ipBanned == true) {
+                        reportFailure(SiteFetcher.IP_BANNED_USER_MESSAGE)
+                        return@launch
+                    }
                     val detail = decoded?.listing?.detail
                     if (decoded != null && decoded.listing.gate != true && detail != null) {
                         _metadata.value = FilmMetadata(
@@ -719,12 +750,13 @@ class CatalogSession(
         }
     }
 
-    fun activate(owner: String? = null) {
+    fun activate(owner: String? = null, autoLoad: Boolean = true) {
         activeOwners.add(owner ?: defaultOwner)
         if (active) return
         active = true
         retryCount = 0
         registerNetworkMonitor()
+        if (!autoLoad) return
 
         if (needsRecovery) {
             scheduleRetry()
@@ -790,15 +822,23 @@ class CatalogSession(
         val targets = related.filter { it.cover == null && it.libraryKey !in attemptedEnrichKeys }.take(8)
         if (targets.isEmpty()) return
         if (enrichRelatedJob?.isActive == true) return
-        targets.forEach { attemptedEnrichKeys.add(it.libraryKey) }
         val gen = pageGeneration
         enrichRelatedJob = scope.launch {
             try {
                 for (target in targets) {
                     if (!isActive || pageGeneration != gen) return@launch
+                    attemptedEnrichKeys.add(target.libraryKey)
                     val fetched = SiteFetcher.fetchAndExtract(target.url, CatalogPage.DETAIL.mode) ?: continue
+                    if (fetched.ipBanned) {
+                        // 遭遇站点限流/封禁时立刻停止剩余补图请求，避免连续触发风控
+                        break
+                    }
                     if (!isActive || pageGeneration != gen) return@launch
                     val decoded = decode(fetched.raw) ?: continue
+                    if (decoded.listing.ipBanned == true) {
+                        // HTTP 200 封禁提示页同样立即终止剩余补图请求
+                        break
+                    }
                     val meta = decoded.listing.detail ?: continue
                     val enriched = target.copy(
                         title = meta.title?.takeIf { it.isNotBlank() } ?: target.title,
@@ -895,6 +935,19 @@ class CatalogSession(
         }
     }
 
+    fun abortForExternalError(message: String) {
+        resetRecovery()
+        cancelReading()
+        pendingPage = null
+        _continuation.value = CatalogContinuationState.Idle
+        if (page == CatalogPage.DETAIL) {
+            _finishedReadingRelated.value = true
+        }
+        if (_state.value != CatalogState.Ready) {
+            _state.value = CatalogState.Error(message)
+        }
+    }
+
     private fun reportFailure(description: String) {
         readGeneration++
         readingJob?.cancel()
@@ -913,6 +966,9 @@ class CatalogSession(
                 _finishedReadingRelated.value = true
             }
         } else {
+            if (page == CatalogPage.DETAIL) {
+                _finishedReadingRelated.value = true
+            }
             _state.value = CatalogState.Error(description)
         }
     }
@@ -1283,18 +1339,14 @@ class CatalogSession(
                     if (pageGeneration != pGen || readGeneration != rGen) return@launch
                     val raw = evaluateExtractor(mode)
                     val decoded = if (raw != null) decode(raw) else null
-                    if (attempt == 0 || attempt == 4) {
-                        Log.i(
-                            "GetAV",
-                            "Catalog readPage mode=$mode attempt=$attempt " +
-                                "films=${decoded?.films?.size ?: -1} dir=${decoded?.directory?.size ?: -1} " +
-                                "nav=${decoded?.navigationGroups?.size ?: -1} gate=${decoded?.listing?.gate}"
-                        )
-                    }
                     if (!isActive || pageGeneration != pGen || readGeneration != rGen) return@launch
 
                     if (decoded != null) {
                         val listing = decoded.listing
+                        if (listing.ipBanned == true) {
+                            reportFailure(SiteFetcher.IP_BANNED_USER_MESSAGE)
+                            return@launch
+                        }
                         val filmsList = decoded.films
                         emptyResultPolls = if (listing.emptyResults == true) emptyResultPolls + 1 else 0
 

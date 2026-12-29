@@ -157,7 +157,6 @@ fun FilmDetailScreen(
     }
 
     DisposableEffect(detailCatalog, playback) {
-        detailCatalog.activate()
         playback.start(
             atSeconds = library.resumeTime(film),
             rate = rate,
@@ -167,6 +166,16 @@ fun FilmDetailScreen(
             saveProgress()
             detailCatalog.destroy()
             playback.stop()
+        }
+    }
+
+    // 严格等待视频解析离开 Loading 态后再激活详情元数据抓取；若播放器已触发限流/封禁则同步结束详情加载态
+    LaunchedEffect(detailCatalog, playbackMode) {
+        val errorMode = playbackMode as? PlaybackMode.Error
+        if (errorMode != null && errorMode.isRateLimited) {
+            detailCatalog.abortForExternalError(errorMode.message)
+        } else if (playbackMode != PlaybackMode.Loading) {
+            detailCatalog.activate()
         }
     }
 
@@ -278,8 +287,10 @@ fun FilmDetailScreen(
                             onToggleItemFavorite = { library.toggleFavorite(it) },
                             onTogglePreview = { activePreviewId = it },
                             onRefresh = {
+                                if (playbackMode == PlaybackMode.Loading) return@DetailContentScroll
                                 coroutineScope.launch {
                                     isRefreshing = true
+                                    detailCatalog.activate(autoLoad = false)
                                     detailCatalog.refreshAndWait()
                                     isRefreshing = false
                                 }
@@ -288,7 +299,10 @@ fun FilmDetailScreen(
                                 detailCatalog.openSiteVerification()
                                 showingDetailSite = true
                             },
-                            onRetryDetail = { detailCatalog.open() },
+                            onRetryDetail = {
+                                detailCatalog.activate(autoLoad = false)
+                                detailCatalog.open()
+                            },
                             onOpenCollection = onOpenCollection,
                             onOpenDetail = onOpenDetail,
                             modifier = Modifier
@@ -330,8 +344,10 @@ fun FilmDetailScreen(
                             onToggleItemFavorite = { library.toggleFavorite(it) },
                             onTogglePreview = { activePreviewId = it },
                             onRefresh = {
+                                if (playbackMode == PlaybackMode.Loading) return@DetailContentScroll
                                 coroutineScope.launch {
                                     isRefreshing = true
+                                    detailCatalog.activate(autoLoad = false)
                                     detailCatalog.refreshAndWait()
                                     isRefreshing = false
                                 }
@@ -340,7 +356,10 @@ fun FilmDetailScreen(
                                 detailCatalog.openSiteVerification()
                                 showingDetailSite = true
                             },
-                            onRetryDetail = { detailCatalog.open() },
+                            onRetryDetail = {
+                                detailCatalog.activate(autoLoad = false)
+                                detailCatalog.open()
+                            },
                             onOpenCollection = onOpenCollection,
                             onOpenDetail = onOpenDetail,
                             modifier = Modifier

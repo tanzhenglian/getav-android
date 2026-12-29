@@ -79,6 +79,17 @@ object ActorDirectoryHelper {
         return firstAscii?.uppercaseChar()?.toString() ?: "#"
     }
 
+    fun isPureAsciiQuery(query: String): Boolean {
+        val trimmed = query.trim()
+        if (trimmed.isEmpty()) return false
+        var hasLetter = false
+        for (ch in trimmed) {
+            if (ch.code >= 128) return false
+            if (ch in 'a'..'z' || ch in 'A'..'Z') hasLetter = true
+        }
+        return hasLetter
+    }
+
     fun buildIndex(
         actors: List<CatalogLink>,
         romanizer: (String) -> String = ::defaultRomanizer,
