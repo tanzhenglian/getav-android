@@ -3,7 +3,7 @@ package io.github.tanzhenglian.getav.android.web
 import android.content.Context
 import android.net.Uri
 import android.util.Log
-import android.webkit.CookieManager
+import android.webkit.WebSettings
 import androidx.annotation.OptIn
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
@@ -15,10 +15,11 @@ import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.FileDataSource
 import androidx.media3.datasource.HttpDataSource
-import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.trackselection.AdaptiveTrackSelection
@@ -26,8 +27,12 @@ import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
+import io.github.tanzhenglian.getav.android.data.OfflineDownloadRules
+import io.github.tanzhenglian.getav.android.data.OfflineMovieRecord
+import io.github.tanzhenglian.getav.android.data.OfflineQualityVariant
 import io.github.tanzhenglian.getav.android.data.SiteRules
 import io.github.tanzhenglian.getav.android.model.PlayerPreferences
+import io.github.tanzhenglian.getav.android.model.ResolvedFilmMedia
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -41,16 +46,9 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
-import okhttp3.ConnectionPool
-import okhttp3.Dispatcher
-import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.OkHttpClient
-import okhttp3.Protocol
-import okhttp3.Response
-import okhttp3.ResponseBody.Companion.toResponseBody
+import java.io.File
 import java.net.URI
 import java.util.Locale
-import java.util.concurrent.TimeUnit
 import kotlin.math.max
 import kotlin.math.min
 
@@ -146,11 +144,15 @@ object MediaPlaybackDecisions {
         return PlayerHttpRecovery.Generic
     }
 
-    fun shouldUseFastStart480p(
-        selectedQuality: VideoQualitySelection,
-        excerptLengthSec: Double?
-    ): Boolean {
-        return excerptLengthSec == null && selectedQuality == VideoQualitySelection.Highest
+    fun computeCoalescedSkipTarget(
+        pendingTargetSec: Double?,
+        currentPositionSec: Double,
+        deltaSeconds: Int,
+        minSec: Double,
+        maxSec: Double
+    ): Double {
+        val base = pendingTargetSec ?: max(0.0, currentPositionSec)
+        return min(maxSec, max(minSec, base + deltaSeconds))
     }
 
     fun shouldDisableMedia3Retry(error: Throwable?): Boolean {
@@ -324,7 +326,7 @@ class MediaPlaybackSession(
     ruleProfile = ContentRuleProfile.DETAIL,
     injectCatalogExtractor = false,
     injectMediaObservers = true,
-    lazy = false
+    lazy = true
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val json = Json { ignoreUnknownKeys = true }
@@ -362,6 +364,12 @@ class MediaPlaybackSession(
     private val _activeVideoHeight = MutableStateFlow<Int?>(null)
     val activeVideoHeight: StateFlow<Int?> = _activeVideoHeight.asStateFlow()
 
+    private val _offlineBadgeLabel = MutableStateFlow<String?>(null)
+    val offlineBadgeLabel: StateFlow<String?> = _offlineBadgeLabel.asStateFlow()
+
+    private val _downloadableVariants = MutableStateFlow<List<OfflineQualityVariant>>(emptyList())
+    val downloadableVariants: StateFlow<List<OfflineQualityVariant>> = _downloadableVariants.asStateFlow()
+
     private val trackSelector: DefaultTrackSelector
     val player: ExoPlayer
 
@@ -375,6 +383,8 @@ class MediaPlaybackSession(
     private var playingSinceMs: Long? = null
     private var lastFailure: String? = null
     private var source: FilmSource? = null
+    private var activeMediaLoader: MultiChannelMediaLoader? = null
+    private var offlineRecordContext: Pair<OfflineMovieRecord, File>? = null
     private var lastVideoGroups: List<Tracks.Group> = emptyList()
     @Volatile
     private var sniffedHls: SniffedHlsRequest? = null
@@ -384,8 +394,8 @@ class MediaPlaybackSession(
     private var resolvingJob: Job? = null
     private var timeoutJob: Job? = null
     private var timelineJob: Job? = null
-    private var fastStartUpgradeJob: Job? = null
-    private var fastStartBoostActive: Boolean = false
+    private var skipCoalesceJob: Job? = null
+    private var pendingSkipTargetSec: Double? = null
 
     init {
         val adaptiveSelectionFactory = AdaptiveTrackSelection.Factory(
@@ -403,18 +413,18 @@ class MediaPlaybackSession(
             )
         }
         val bandwidthMeter = DefaultBandwidthMeter.Builder(appContext)
-            .setInitialBitrateEstimate(FAST_START_INITIAL_BITRATE_BPS)
+            .setInitialBitrateEstimate(INITIAL_BITRATE_BPS)
             .build()
 
         val loadControl = if (excerptLengthSec == null) {
             DefaultLoadControl.Builder()
                 .setBufferDurationsMs(
-                    20_000,
-                    60_000,
+                    30_000,
+                    120_000,
                     1_000,
-                    2_500
+                    3_000
                 )
-                .setBackBuffer(15_000, true)
+                .setBackBuffer(30_000, true)
                 .build()
         } else {
             DefaultLoadControl.Builder()
@@ -432,6 +442,8 @@ class MediaPlaybackSession(
             .setBandwidthMeter(bandwidthMeter)
             .setLoadControl(loadControl)
             .build()
+        // 允许 ±1 秒关键帧容差（与 iOS 对齐），大幅加快跨分片拖动与快进恢复速度
+        player.setSeekParameters(SeekParameters(1_000_000L, 1_000_000L))
 
         player.addListener(object : Player.Listener {
             override fun onPlaybackStateChanged(playbackState: Int) {
@@ -503,7 +515,6 @@ class MediaPlaybackSession(
                     timeoutJob?.cancel()
                     _status.value = "正在播放"
                     _hasPlayed.value = true
-                    scheduleFastStartUpgradeIfNeeded()
                 } else if (player.playbackState == Player.STATE_READY) {
                     playingSinceMs = null
                     _buffering.value = false
@@ -565,34 +576,8 @@ class MediaPlaybackSession(
     }
 
     fun selectVideoQuality(selection: VideoQualitySelection) {
-        fastStartUpgradeJob?.cancel()
-        fastStartUpgradeJob = null
-        fastStartBoostActive = false
         _selectedQuality.value = selection
         applyTrackSelectionParameters(selection)
-    }
-
-    private fun applyFastStart480pParameters() {
-        val builder = trackSelector.buildUponParameters()
-            .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
-            .setMaxVideoSize(FAST_START_MAX_WIDTH, FAST_START_MAX_HEIGHT)
-            .setMaxVideoBitrate(Int.MAX_VALUE)
-            .setForceHighestSupportedBitrate(true)
-        trackSelector.setParameters(builder)
-    }
-
-    private fun scheduleFastStartUpgradeIfNeeded() {
-        if (!fastStartBoostActive || fastStartUpgradeJob != null) return
-        val currentGen = generation
-        fastStartUpgradeJob = scope.launch {
-            delay(FAST_START_UPGRADE_DELAY_MS)
-            fastStartUpgradeJob = null
-            if (!isActive || !active || generation != currentGen || !fastStartBoostActive) return@launch
-            fastStartBoostActive = false
-            if (_selectedQuality.value == VideoQualitySelection.Highest) {
-                applyTrackSelectionParameters(VideoQualitySelection.Highest)
-            }
-        }
     }
 
     private fun applyTrackSelectionParameters(selection: VideoQualitySelection) {
@@ -629,6 +614,158 @@ class MediaPlaybackSession(
         setVolume(volume)
         startTimelineTicker()
         open(ignoreCache = false)
+    }
+
+    /**
+     * 使用详情页 SSR 直出片源直接起播，完全跳过隐藏 WebView 创建与二次请求。
+     */
+    fun startWithDirectSource(
+        media: ResolvedFilmMedia,
+        pageUrl: String,
+        atSeconds: Double,
+        rate: Double,
+        volume: Double
+    ) {
+        val validUrl = media.url.takeIf { it.startsWith("https://", true) || it.startsWith("http://", true) }
+        if (validUrl == null) {
+            start(atSeconds = atSeconds, rate = rate, volume = volume)
+            return
+        }
+        if (active) return
+        active = true
+        _mode.value = PlaybackMode.Loading
+        resumeTime = atSeconds
+        setRate(rate)
+        setVolume(volume)
+        startTimelineTicker()
+
+        val validMaster = media.masterPlaylist?.takeIf { it.trimStart().startsWith("#EXTM3U") }
+        val resolved = FilmSource(
+            url = validUrl,
+            page = pageUrl.ifBlank { entryUrl },
+            userAgent = resolveDefaultUserAgent(),
+            referrerPolicy = "strict-origin-when-cross-origin",
+            cors = true,
+            isHls = media.isHls || validMaster != null,
+            masterPlaylist = validMaster,
+            subtitles = media.subtitles.map { SubtitleTrack(url = it.url, label = it.label, lang = it.lang) }
+        )
+        Log.i(
+            "GetAV",
+            "MediaPlayback started via SSR direct source: isHls=${resolved.isHls} master=${resolved.masterPlaylist != null} subs=${resolved.subtitles.size}"
+        )
+        attachMediaSource(resolved)
+    }
+
+    fun activeDownloadContext(): Pair<FilmSource, SubtitleTrack?>? {
+        val current = source ?: return null
+        return current to current.subtitles.firstOrNull()
+    }
+
+    /**
+     * 使用本地已下载完成的离线影片目录 100% 离线播放（直接通过 Media3 FileDataSource 读取本地 index.m3u8 与 subtitle.vtt）。
+     */
+    fun startWithOfflineRecord(
+        record: OfflineMovieRecord,
+        movieDir: File,
+        atSeconds: Double,
+        rate: Double,
+        volume: Double
+    ) {
+        if (active) return
+        val playlistFile = File(movieDir, "index.m3u8")
+        if (!playlistFile.isFile || playlistFile.length() <= 0L) {
+            start(atSeconds = atSeconds, rate = rate, volume = volume)
+            return
+        }
+        active = true
+        offlineRecordContext = record to movieDir
+        _offlineBadgeLabel.value = "离线 · ${record.qualityLabel}"
+        _mode.value = PlaybackMode.Loading
+        _status.value = "正在载入离线影片"
+        resumeTime = atSeconds
+        setRate(rate)
+        setVolume(volume)
+        startTimelineTicker()
+        attachOfflineMediaSource(record, movieDir)
+    }
+
+    private fun attachOfflineMediaSource(record: OfflineMovieRecord, movieDir: File) {
+        timeoutJob?.cancel()
+        unloadToBlank()
+        activeMediaLoader?.release()
+        activeMediaLoader = null
+
+        val playlistFile = File(movieDir, "index.m3u8")
+        if (!playlistFile.isFile || playlistFile.length() <= 0L) {
+            showError("离线影片文件缺失，请删除后重新缓存。")
+            return
+        }
+        val mediaItemBuilder = MediaItem.Builder()
+            .setUri(Uri.fromFile(playlistFile))
+            .setMimeType(MimeTypes.APPLICATION_M3U8)
+
+        val vttFile = File(movieDir, "subtitle.vtt")
+        val hasLocalSubtitle = record.hasSubtitle && vttFile.isFile && vttFile.length() > 0L
+        if (hasLocalSubtitle) {
+            mediaItemBuilder.setSubtitleConfigurations(
+                listOf(
+                    MediaItem.SubtitleConfiguration.Builder(Uri.fromFile(vttFile))
+                        .setMimeType(MimeTypes.TEXT_VTT)
+                        .setLanguage("zh")
+                        .setLabel(record.subtitleLabel ?: "中文字幕")
+                        .setSelectionFlags(C.SELECTION_FLAG_DEFAULT)
+                        .build()
+                )
+            )
+        }
+        val mediaItem = mediaItemBuilder.build()
+        val fileDataSourceFactory = FileDataSource.Factory()
+        val mediaSource = if (hasLocalSubtitle) {
+            DefaultMediaSourceFactory(fileDataSourceFactory).createMediaSource(mediaItem)
+        } else {
+            HlsMediaSource.Factory(fileDataSourceFactory)
+                .setAllowChunklessPreparation(true)
+                .createMediaSource(mediaItem)
+        }
+
+        val startPositionMs = if (resumeTime.isFinite() && resumeTime > 0.5 && excerptLengthSec == null) {
+            (resumeTime * 1000.0).toLong()
+        } else {
+            C.TIME_UNSET
+        }
+        if (startPositionMs != C.TIME_UNSET) {
+            player.setMediaSource(mediaSource, startPositionMs)
+        } else {
+            player.setMediaSource(mediaSource)
+        }
+        player.playbackParameters = PlaybackParameters(currentRate.toFloat())
+        player.playWhenReady = wantsPlayback
+        player.prepare()
+    }
+
+    /**
+     * 外部同源请求（如详情页 SSR）已确认触发限流或封禁时直接熔断，避免播放器发起第二次请求。
+     */
+    fun failExternalError(message: String, isRateLimited: Boolean = false) {
+        if (!active) {
+            active = true
+            startTimelineTicker()
+        }
+        _needsSiteConfirmation.value = false
+        lastFailure = null
+        showError(message, isRateLimited = isRateLimited)
+    }
+
+    private fun resolveDefaultUserAgent(): String {
+        if (hasWebView) {
+            val wvUa = webView.settings.userAgentString
+            if (!wvUa.isNullOrBlank()) return wvUa
+        }
+        return runCatching { WebSettings.getDefaultUserAgent(appContext) }
+            .getOrNull()
+            ?.takeIf { it.isNotBlank() }
+            ?: DEFAULT_FALLBACK_UA
     }
 
     fun switchToWebPlayer() {
@@ -878,50 +1015,35 @@ class MediaPlaybackSession(
 
     private fun attachMediaSource(filmSource: FilmSource) {
         timeoutJob?.cancel()
+        offlineRecordContext = null
+        _offlineBadgeLabel.value = null
         source = filmSource
+        _downloadableVariants.value = OfflineDownloadRules.parseSelectableVariants(
+            masterPlaylist = filmSource.masterPlaylist,
+            fallbackUrl = filmSource.url,
+            baseUrl = filmSource.page
+        )
         // 切入原生 ExoPlayer 后立即卸载隐藏 WebView 到 about:blank，彻底终止网页端播放器与广告抢带宽
         unloadToBlank()
 
         _status.value = "正在缓冲"
-        val dispatcher = Dispatcher().apply {
-            maxRequests = 12
-            maxRequestsPerHost = 4
+        // 使用 4 个独立 OkHttp 连接池 + 主清 Manifest 提前预热去重 + 当前分片绝对优先的独立通道预取
+        val startPositionMs = if (resumeTime.isFinite() && resumeTime > 0.5 && excerptLengthSec == null) {
+            (resumeTime * 1000.0).toLong()
+        } else {
+            C.TIME_UNSET
         }
-        val okHttp = OkHttpClient.Builder()
-            .dispatcher(dispatcher)
-            .connectionPool(ConnectionPool(6, 5, TimeUnit.MINUTES))
-            .connectTimeout(20, TimeUnit.SECONDS)
-            .readTimeout(30, TimeUnit.SECONDS)
-            .followRedirects(true)
-            .followSslRedirects(true)
-            .addInterceptor { chain ->
-                val req = chain.request()
-                val targetUrl = req.url.toString()
-                if (targetUrl == SYNTHETIC_MASTER_URL && !filmSource.masterPlaylist.isNullOrEmpty()) {
-                    val mime = "application/vnd.apple.mpegurl"
-                    return@addInterceptor Response.Builder()
-                        .request(req)
-                        .protocol(Protocol.HTTP_1_1)
-                        .code(200)
-                        .message("OK")
-                        .header("Content-Type", mime)
-                        .body(filmSource.masterPlaylist.toResponseBody(mime.toMediaType()))
-                        .build()
-                }
-                val builder = req.newBuilder()
-                    .header("User-Agent", filmSource.userAgent)
-                filmSource.buildReferer(targetUrl)?.let { builder.header("Referer", it) }
-                filmSource.buildOriginHeader(targetUrl)?.let { builder.header("Origin", it) }
-                val cookies = runCatching { CookieManager.getInstance().getCookie(targetUrl) }.getOrNull()
-                if (!cookies.isNullOrEmpty()) {
-                    builder.header("Cookie", cookies)
-                }
-                chain.proceed(builder.build())
-            }
-            .build()
-
-        val dataSourceFactory = OkHttpDataSource.Factory(okHttp)
-            .setUserAgent(filmSource.userAgent)
+        val initialResumeSec = if (startPositionMs != C.TIME_UNSET) startPositionMs / 1000.0 else 0.0
+        activeMediaLoader?.release()
+        val dataSourceFactory = MultiChannelMediaLoader(
+            filmSource = filmSource,
+            syntheticMasterUrl = SYNTHETIC_MASTER_URL,
+            initialResumeSeconds = initialResumeSec,
+            enablePrefetch = excerptLengthSec == null,
+            diskCache = if (excerptLengthSec == null) VideoDiskCache.getInstance(appContext) else null
+        )
+        activeMediaLoader = dataSourceFactory
+        dataSourceFactory.warmupPrimaryManifest()
 
         val playbackUri = if (!filmSource.masterPlaylist.isNullOrEmpty()) SYNTHETIC_MASTER_URL else filmSource.url
         val mediaItemBuilder = MediaItem.Builder().setUri(Uri.parse(playbackUri))
@@ -961,22 +1083,16 @@ class MediaPlaybackSession(
                 .createMediaSource(mediaItem)
         }
 
-        // 最高清模式下首片用 480p 秒开（不进 240p），播放稳住 3 秒后自动切回最高清（1080p/4K）并锁定
-        fastStartUpgradeJob?.cancel()
-        fastStartUpgradeJob = null
-        if (MediaPlaybackDecisions.shouldUseFastStart480p(_selectedQuality.value, excerptLengthSec)) {
-            fastStartBoostActive = true
-            applyFastStart480pParameters()
-        } else {
-            fastStartBoostActive = false
-            applyTrackSelectionParameters(_selectedQuality.value)
-        }
+        // 直接按所选画质起播（默认最高清原画直出，不先降级到 480p 避免起播糊屏与中途切轨顿挫）
+        applyTrackSelectionParameters(_selectedQuality.value)
 
-        player.setMediaSource(mediaSource)
-        player.playbackParameters = PlaybackParameters(currentRate.toFloat())
-        if (resumeTime.isFinite() && resumeTime > 0.5 && excerptLengthSec == null) {
-            player.seekTo((resumeTime * 1000.0).toLong())
+        // 断点续播时原子传入 startPositionMs，避免 ExoPlayer 先下载第 0~3 片再跳转
+        if (startPositionMs != C.TIME_UNSET) {
+            player.setMediaSource(mediaSource, startPositionMs)
+        } else {
+            player.setMediaSource(mediaSource)
         }
+        player.playbackParameters = PlaybackParameters(currentRate.toFloat())
         player.playWhenReady = wantsPlayback
         player.prepare()
         armBufferingTimeout()
@@ -987,7 +1103,7 @@ class MediaPlaybackSession(
         val startPos = player.currentPosition
         val startBuffered = player.bufferedPosition
         timeoutJob = scope.launch {
-            delay(30_000L)
+            delay(15_000L)
             if (!isActive || !active || _mode.value == PlaybackMode.WebPlayer) return@launch
             if (player.playbackState == Player.STATE_BUFFERING && wantsPlayback) {
                 val nowPos = player.currentPosition
@@ -995,7 +1111,7 @@ class MediaPlaybackSession(
                 if (nowPos > startPos + 250L || nowBuffered > startBuffered + 250L) {
                     armBufferingTimeout()
                 } else {
-                    recoverGeneric("缓冲连续 30 秒没有进展")
+                    recoverGeneric("缓冲连续 15 秒没有进展")
                 }
             }
         }
@@ -1005,6 +1121,11 @@ class MediaPlaybackSession(
         val currentSec = player.currentPosition / 1000.0
         if (currentSec.isFinite() && currentSec > 0.0) {
             resumeTime = currentSec
+        }
+        if (offlineRecordContext != null) {
+            lastFailure = error.errorCodeName
+            showError("离线影片读取失败，请尝试删除后重新缓存。")
+            return
         }
         val httpError = MediaPlaybackDecisions.findHttpError(error)
         val httpStatus = httpError?.first
@@ -1055,7 +1176,8 @@ class MediaPlaybackSession(
         if (player.playbackState != Player.STATE_READY && player.playbackState != Player.STATE_BUFFERING) return
         val rawDuration = player.duration
         val duration = if (rawDuration != C.TIME_UNSET && rawDuration > 0L) rawDuration / 1000.0 else 0.0
-        val elapsed = max(0.0, player.currentPosition / 1000.0)
+        val playerElapsed = max(0.0, player.currentPosition / 1000.0)
+        val elapsed = pendingSkipTargetSec ?: playerElapsed
         val end = if (duration > 0.0) duration else max(elapsed, player.bufferedPosition / 1000.0)
         val next = PlaybackTimeline(
             elapsed = elapsed,
@@ -1066,8 +1188,8 @@ class MediaPlaybackSession(
         if (_timeline.value != next) {
             _timeline.value = next
         }
-        if (elapsed > 0.0 && excerptLengthSec == null) {
-            resumeTime = elapsed
+        if (playerElapsed > 0.0 && excerptLengthSec == null && pendingSkipTargetSec == null) {
+            resumeTime = playerElapsed
         }
         val since = playingSinceMs
         if (since != null && System.currentTimeMillis() - since >= 30_000L) {
@@ -1081,15 +1203,54 @@ class MediaPlaybackSession(
         if (_mode.value != PlaybackMode.Native || !seconds.isFinite()) return
         val tl = _timeline.value
         if (!tl.canSeek) return
+        skipCoalesceJob?.cancel()
+        skipCoalesceJob = null
+        pendingSkipTargetSec = null
+        executeSeekNow(seconds, tl)
+    }
+
+    private fun executeSeekNow(seconds: Double, tl: PlaybackTimeline) {
         val clamped = min(tl.end, max(tl.start, seconds))
+        val targetMs = (clamped * 1000.0).toLong()
         resumeTime = clamped
-        player.seekTo((clamped * 1000.0).toLong())
+        val currentPosMs = player.currentPosition
+        val bufferedPosMs = player.bufferedPosition
+        val alreadyBuffered = currentPosMs >= 0L &&
+            bufferedPosMs > currentPosMs + 500L &&
+            targetMs in currentPosMs..(bufferedPosMs - 500L)
+        if (!alreadyBuffered) {
+            // 目标尚未缓冲时，先通知加载器取消旧位置预取并主动预热目标分片，再驱动 ExoPlayer 跳转
+            activeMediaLoader?.prepareForSeek(clamped)
+        }
+        player.seekTo(targetMs)
         _timeline.value = tl.copy(elapsed = clamped)
     }
 
     fun skip(deltaSeconds: Int) {
-        val current = max(0.0, player.currentPosition / 1000.0)
-        seek(current + deltaSeconds)
+        if (_mode.value != PlaybackMode.Native) return
+        val tl = _timeline.value
+        if (!tl.canSeek) return
+        val target = MediaPlaybackDecisions.computeCoalescedSkipTarget(
+            pendingTargetSec = pendingSkipTargetSec,
+            currentPositionSec = player.currentPosition / 1000.0,
+            deltaSeconds = deltaSeconds,
+            minSec = tl.start,
+            maxSec = tl.end
+        )
+        pendingSkipTargetSec = target
+        resumeTime = target
+        _timeline.value = tl.copy(elapsed = target)
+        // 连续双击快进/快退合并（180ms 窗口），避免 5 连点发出 5 次废弃分片请求
+        skipCoalesceJob?.cancel()
+        val currentGen = generation
+        skipCoalesceJob = scope.launch {
+            delay(SKIP_COALESCE_MS)
+            skipCoalesceJob = null
+            if (!isActive || !active || generation != currentGen || _mode.value != PlaybackMode.Native) return@launch
+            val finalTarget = pendingSkipTargetSec ?: return@launch
+            pendingSkipTargetSec = null
+            executeSeekNow(finalTarget, _timeline.value)
+        }
     }
 
     fun pause() {
@@ -1148,10 +1309,24 @@ class MediaPlaybackSession(
     }
 
     fun reloadFilm() {
+        if (!active) {
+            active = true
+            startTimelineTicker()
+        }
         renewals = 0
         refreshedAfterDenial = false
         _needsSiteConfirmation.value = false
         lastFailure = null
+        val offlineCtx = offlineRecordContext
+        if (offlineCtx != null && File(offlineCtx.second, "index.m3u8").isFile) {
+            resetResolutionState(preserveOffline = true)
+            _mode.value = PlaybackMode.Loading
+            _status.value = "正在载入离线影片"
+            attachOfflineMediaSource(offlineCtx.first, offlineCtx.second)
+            return
+        }
+        offlineRecordContext = null
+        _offlineBadgeLabel.value = null
         reloadSource()
     }
 
@@ -1161,19 +1336,26 @@ class MediaPlaybackSession(
         loadUrl(entryUrl, ignoreCache = true)
     }
 
-    private fun resetResolutionState() {
+    private fun resetResolutionState(preserveOffline: Boolean = false) {
         generation++
         resolvingJob?.cancel()
         resolvingJob = null
         timeoutJob?.cancel()
         timeoutJob = null
-        fastStartUpgradeJob?.cancel()
-        fastStartUpgradeJob = null
-        fastStartBoostActive = false
+        skipCoalesceJob?.cancel()
+        skipCoalesceJob = null
+        pendingSkipTargetSec = null
         playingSinceMs = null
         sniffedHls = null
         adPlaying = false
         source = null
+        if (!preserveOffline) {
+            offlineRecordContext = null
+            _offlineBadgeLabel.value = null
+            _downloadableVariants.value = emptyList()
+        }
+        activeMediaLoader?.release()
+        activeMediaLoader = null
         lastVideoGroups = emptyList()
         _videoQualityOptions.value = emptyList()
         _activeVideoHeight.value = null
@@ -1208,10 +1390,10 @@ class MediaPlaybackSession(
 
     companion object {
         private const val SYNTHETIC_MASTER_URL = "https://getav-master.invalid/master.m3u8"
-        private const val FAST_START_MAX_WIDTH = 854
-        private const val FAST_START_MAX_HEIGHT = 480
-        private const val FAST_START_UPGRADE_DELAY_MS = 3_000L
-        private const val FAST_START_INITIAL_BITRATE_BPS = 2_500_000L
+        private const val DEFAULT_FALLBACK_UA =
+            "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+        private const val INITIAL_BITRATE_BPS = 8_000_000L
+        private const val SKIP_COALESCE_MS = 180L
         private const val MIN_DURATION_FOR_QUALITY_INCREASE_MS = 3_000
         private const val MAX_DURATION_FOR_QUALITY_DECREASE_MS = 20_000
         private const val MIN_DURATION_TO_RETAIN_AFTER_DISCARD_MS = 20_000

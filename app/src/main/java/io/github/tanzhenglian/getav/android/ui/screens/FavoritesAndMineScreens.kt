@@ -29,11 +29,17 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AddCircleOutline
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.FavoriteBorder
+import androidx.compose.material.icons.filled.PauseCircle
 import androidx.compose.material.icons.filled.Public
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -80,9 +86,15 @@ import io.github.tanzhenglian.getav.android.data.DomainProbeStatus
 import io.github.tanzhenglian.getav.android.data.DomainRemoveResult
 import io.github.tanzhenglian.getav.android.data.DomainSelectionMode
 import io.github.tanzhenglian.getav.android.data.FilmLibrary
+import io.github.tanzhenglian.getav.android.data.OfflineDownloadManager
+import io.github.tanzhenglian.getav.android.data.OfflineDownloadRules
+import io.github.tanzhenglian.getav.android.data.OfflineDownloadStatus
+import io.github.tanzhenglian.getav.android.data.OfflineMovieRecord
+import io.github.tanzhenglian.getav.android.data.OfflineQualityVariant
 import io.github.tanzhenglian.getav.android.data.Site
 import io.github.tanzhenglian.getav.android.model.Film
 import io.github.tanzhenglian.getav.android.model.PlayerPreferences
+import io.github.tanzhenglian.getav.android.model.ResolvedFilmMedia
 import io.github.tanzhenglian.getav.android.model.SearchScript
 import io.github.tanzhenglian.getav.android.ui.components.DomainDirectoryOverlay
 import io.github.tanzhenglian.getav.android.ui.components.EmptyStateView
@@ -91,7 +103,21 @@ import io.github.tanzhenglian.getav.android.ui.theme.Ink
 import io.github.tanzhenglian.getav.android.ui.theme.InkCard
 import io.github.tanzhenglian.getav.android.ui.theme.Rose
 import io.github.tanzhenglian.getav.android.ui.theme.SubtleBorder
+import io.github.tanzhenglian.getav.android.web.VideoDiskCache
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlin.math.roundToInt
+
+private val MineOfflineGreen = Color(0xFF4ADE80)
+private val MineOfflineOrange = Color(0xFFFB923C)
+
+private data class PendingHistoryOfflineDownload(
+    val film: Film,
+    val media: ResolvedFilmMedia,
+    val pageUrl: String,
+    val variants: List<OfflineQualityVariant>
+)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -166,10 +192,15 @@ fun FavoritesScreen(
 fun MineScreen(
     library: FilmLibrary,
     onOpenDomainSettings: () -> Unit,
+    onOpenOfflineDownloads: () -> Unit,
     onOpenDetail: (Film) -> Unit
 ) {
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
+    val offlineDownloads = remember(context) { OfflineDownloadManager.getInstance(context) }
+    val offlineRecords by offlineDownloads.records.collectAsState()
+    val offlineRecordByKey = remember(offlineRecords) { offlineRecords.associateBy { it.id } }
+
     val activeHost by Site.activeHostFlow.collectAsState()
     val cardPreviews by library.cardPreviews.collectAsState()
     val rate by library.playerRate.collectAsState()
@@ -178,17 +209,69 @@ fun MineScreen(
     val history by library.history.collectAsState()
 
     var cacheBytes by remember { mutableLongStateOf(0L) }
+    var videoCacheBytes by remember { mutableLongStateOf(0L) }
     var showRatePicker by remember { mutableStateOf(false) }
     var showScriptPicker by remember { mutableStateOf(false) }
     var confirmClearHistory by remember { mutableStateOf(false) }
     var confirmClearCache by remember { mutableStateOf(false) }
+    var confirmClearVideoCache by remember { mutableStateOf(false) }
+    var resolvingHistoryFilmKey by remember { mutableStateOf<String?>(null) }
+    var pendingHistoryDownload by remember { mutableStateOf<PendingHistoryOfflineDownload?>(null) }
+    var historyDownloadNotice by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(Unit) {
-        cacheBytes = CoverCache.cacheSizeBytes()
+        val (coverSize, videoSize) = withContext(Dispatchers.IO) {
+            CoverCache.cacheSizeBytes() to VideoDiskCache.getInstance(context).totalSizeBytes()
+        }
+        cacheBytes = coverSize
+        videoCacheBytes = videoSize
     }
 
     val formattedCache = remember(cacheBytes) {
         Formatter.formatFileSize(context, cacheBytes)
+    }
+    val formattedVideoCache = remember(videoCacheBytes) {
+        Formatter.formatFileSize(context, videoCacheBytes)
+    }
+    val formattedOfflineSummary = remember(offlineRecords) {
+        if (offlineRecords.isEmpty()) {
+            "暂无"
+        } else {
+            val bytes = offlineRecords.sumOf { it.downloadedBytes }
+            "${offlineRecords.size} 部 · ${Formatter.formatFileSize(context, bytes)}"
+        }
+    }
+
+    fun prepareHistoryDownload(film: Film) {
+        if (resolvingHistoryFilmKey != null) return
+        resolvingHistoryFilmKey = film.libraryKey
+        coroutineScope.launch {
+            try {
+                val result = offlineDownloads.fetchSsrMediaForHistory(film.url)
+                if (result == null) {
+                    historyDownloadNotice = "暂未直接读取到该片源，请先点进影片详情页播放后再点「离线缓存」。"
+                    return@launch
+                }
+                val (media, finalUrl) = result
+                val variants = OfflineDownloadRules.parseSelectableVariants(
+                    masterPlaylist = media.masterPlaylist,
+                    fallbackUrl = media.url,
+                    baseUrl = finalUrl
+                )
+                if (variants.isEmpty()) {
+                    historyDownloadNotice = "未找到可下载的清晰度档位，请点进影片详情页尝试缓存。"
+                    return@launch
+                }
+                pendingHistoryDownload = PendingHistoryOfflineDownload(
+                    film = film,
+                    media = media,
+                    pageUrl = finalUrl,
+                    variants = variants
+                )
+            } finally {
+                resolvingHistoryFilmKey = null
+            }
+        }
     }
 
     Scaffold(
@@ -263,6 +346,17 @@ fun MineScreen(
                 }
             }
 
+            item(key = "sec_offline") {
+                MineSectionHeader("离线缓存")
+                MineCard {
+                    MineNavRow(
+                        label = "已缓存影片",
+                        value = formattedOfflineSummary,
+                        onClick = onOpenOfflineDownloads
+                    )
+                }
+            }
+
             item(key = "sec_cache") {
                 MineSectionHeader("存储与缓存")
                 MineCard {
@@ -283,17 +377,51 @@ fun MineScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("视频播放缓存", style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
+                        Text(
+                            text = formattedVideoCache,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    HorizontalDivider(color = SubtleBorder, modifier = Modifier.padding(horizontal = 14.dp))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
                             .clickable(enabled = cacheBytes > 0L) { confirmClearCache = true }
                             .padding(horizontal = 14.dp, vertical = 14.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "清理缓存",
+                            text = "清理图片缓存",
                             style = MaterialTheme.typography.bodyLarge,
                             color = if (cacheBytes > 0L) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
                         )
                     }
+                    HorizontalDivider(color = SubtleBorder, modifier = Modifier.padding(horizontal = 14.dp))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(enabled = videoCacheBytes > 0L) { confirmClearVideoCache = true }
+                            .padding(horizontal = 14.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "清理视频缓存",
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = if (videoCacheBytes > 0L) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+                        )
+                    }
                 }
+                Text(
+                    text = "已看过的视频分片自动缓存到本地（上限 512 MB，满额自动清理最久未看片段），不影响已保存的离线影片。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 6.dp, start = 4.dp, end = 4.dp)
+                )
             }
 
             item(key = "sec_version") {
@@ -350,25 +478,86 @@ fun MineScreen(
                             if (idx > 0) {
                                 HorizontalDivider(color = SubtleBorder, modifier = Modifier.padding(horizontal = 14.dp))
                             }
-                            Column(
+                            val rec = offlineRecordByKey[entry.film.libraryKey]
+                            val isResolving = resolvingHistoryFilmKey == entry.film.libraryKey
+                            Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clickable { onOpenDetail(entry.film) }
-                                    .padding(horizontal = 14.dp, vertical = 12.dp),
-                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                                    .padding(start = 14.dp, end = 6.dp, top = 10.dp, bottom = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Text(
-                                    text = entry.film.title,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = "${entry.film.code} · ${PlayerPreferences.clock(entry.seconds)}",
-                                    fontSize = 12.sp,
-                                    fontFamily = FontFamily.Monospace,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Text(
+                                        text = entry.film.title,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            text = "${entry.film.code} · ${PlayerPreferences.clock(entry.seconds)}",
+                                            fontSize = 12.sp,
+                                            fontFamily = FontFamily.Monospace,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        if (rec != null) {
+                                            HistoryOfflineBadge(record = rec)
+                                        }
+                                    }
+                                }
+                                Box {
+                                    HistoryOfflineAction(
+                                        record = rec,
+                                        isResolving = isResolving,
+                                        onDownload = { prepareHistoryDownload(entry.film) },
+                                        onPause = { rec?.let { offlineDownloads.pause(it.id) } },
+                                        onResume = { rec?.let { offlineDownloads.resume(it.id) } },
+                                        onOpen = { onOpenDetail(entry.film) }
+                                    )
+                                    val pending = pendingHistoryDownload
+                                    DropdownMenu(
+                                        expanded = pending != null && pending.film.libraryKey == entry.film.libraryKey,
+                                        onDismissRequest = {
+                                            if (pendingHistoryDownload?.film?.libraryKey == entry.film.libraryKey) {
+                                                pendingHistoryDownload = null
+                                            }
+                                        },
+                                        containerColor = InkCard
+                                    ) {
+                                        if (pending != null && pending.film.libraryKey == entry.film.libraryKey) {
+                                            pending.variants.forEachIndexed { vIdx, variant ->
+                                                if (vIdx > 0) {
+                                                    HorizontalDivider(color = SubtleBorder)
+                                                }
+                                                DropdownMenuItem(
+                                                    text = {
+                                                        Text(
+                                                            text = variant.shortLabel,
+                                                            fontWeight = FontWeight.Medium
+                                                        )
+                                                    },
+                                                    onClick = {
+                                                        offlineDownloads.startDownload(
+                                                            film = pending.film,
+                                                            variant = variant,
+                                                            media = pending.media,
+                                                            pageUrl = pending.pageUrl
+                                                        )
+                                                        pendingHistoryDownload = null
+                                                    }
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -474,22 +663,142 @@ fun MineScreen(
         AlertDialog(
             onDismissRequest = { confirmClearCache = false },
             title = { Text("清理图片与首页缓存？") },
-            text = { Text("仅清理封面图片与首页缓存，不会影响收藏和观看记录。") },
+            text = { Text("仅清理封面图片与首页缓存，不会影响收藏、观看记录和已保存的离线影片。") },
             confirmButton = {
                 TextButton(onClick = {
                     confirmClearCache = false
                     coroutineScope.launch {
-                        CoverCache.clearAllCaches()
-                        cacheBytes = CoverCache.cacheSizeBytes()
+                        cacheBytes = withContext(Dispatchers.IO) {
+                            CoverCache.clearAllCaches()
+                            CoverCache.cacheSizeBytes()
+                        }
                     }
                 }) {
-                    Text("清理缓存", color = MaterialTheme.colorScheme.error)
+                    Text("清理图片缓存", color = MaterialTheme.colorScheme.error)
                 }
             },
             dismissButton = {
                 TextButton(onClick = { confirmClearCache = false }) { Text("取消") }
             }
         )
+    }
+
+    if (confirmClearVideoCache) {
+        AlertDialog(
+            onDismissRequest = { confirmClearVideoCache = false },
+            title = { Text("清理本地视频缓存？") },
+            text = { Text("将清空临时播放缓存的视频分片，下次在线播放需重新加载；不会影响收藏、观看记录和已保存的离线影片。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmClearVideoCache = false
+                    coroutineScope.launch {
+                        videoCacheBytes = withContext(Dispatchers.IO) {
+                            val disk = VideoDiskCache.getInstance(context)
+                            disk.clearAll()
+                            disk.totalSizeBytes()
+                        }
+                    }
+                }) {
+                    Text("清理视频缓存", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmClearVideoCache = false }) { Text("取消") }
+            }
+        )
+    }
+
+    historyDownloadNotice?.let { notice ->
+        AlertDialog(
+            onDismissRequest = { historyDownloadNotice = null },
+            title = { Text("无法离线缓存") },
+            text = { Text(notice) },
+            confirmButton = {
+                TextButton(onClick = { historyDownloadNotice = null }) { Text("知道了") }
+            }
+        )
+    }
+}
+
+@Composable
+private fun HistoryOfflineBadge(record: OfflineMovieRecord) {
+    val pct = (record.progress * 100f).roundToInt()
+    val (text, color) = when (record.status) {
+        OfflineDownloadStatus.COMPLETED -> "已离线 · ${record.qualityLabel}" to MineOfflineGreen
+        OfflineDownloadStatus.DOWNLOADING -> "缓存 $pct%" to Rose
+        OfflineDownloadStatus.PAUSED -> "已暂停 $pct%" to MineOfflineOrange
+        OfflineDownloadStatus.FAILED -> "缓存失败" to MaterialTheme.colorScheme.error
+    }
+    Text(
+        text = text,
+        fontSize = 11.sp,
+        fontWeight = FontWeight.SemiBold,
+        color = color
+    )
+}
+
+@Composable
+private fun HistoryOfflineAction(
+    record: OfflineMovieRecord?,
+    isResolving: Boolean,
+    onDownload: () -> Unit,
+    onPause: () -> Unit,
+    onResume: () -> Unit,
+    onOpen: () -> Unit
+) {
+    when {
+        isResolving -> {
+            Box(
+                modifier = Modifier.size(36.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                CircularProgressIndicator(
+                    strokeWidth = 2.dp,
+                    color = Rose,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+        }
+        record == null -> {
+            IconButton(onClick = onDownload, modifier = Modifier.size(36.dp)) {
+                Icon(
+                    imageVector = Icons.Default.Download,
+                    contentDescription = "离线缓存",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+        }
+        record.status == OfflineDownloadStatus.COMPLETED -> {
+            IconButton(onClick = onOpen, modifier = Modifier.size(36.dp)) {
+                Icon(
+                    imageVector = Icons.Default.CheckCircle,
+                    contentDescription = "已离线可播",
+                    tint = MineOfflineGreen,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+        }
+        record.status == OfflineDownloadStatus.DOWNLOADING -> {
+            IconButton(onClick = onPause, modifier = Modifier.size(36.dp)) {
+                Icon(
+                    imageVector = Icons.Default.PauseCircle,
+                    contentDescription = "暂停缓存",
+                    tint = MineOfflineOrange,
+                    modifier = Modifier.size(22.dp)
+                )
+            }
+        }
+        else -> {
+            IconButton(onClick = onResume, modifier = Modifier.size(36.dp)) {
+                Icon(
+                    imageVector = Icons.Default.Refresh,
+                    contentDescription = "继续缓存",
+                    tint = Rose,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+        }
     }
 }
 

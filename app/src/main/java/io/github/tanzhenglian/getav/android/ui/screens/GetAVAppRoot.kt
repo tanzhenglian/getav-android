@@ -72,6 +72,7 @@ private sealed class AppRoute {
     data class Collection(val link: CatalogLink) : AppRoute()
     data class Directory(val link: CatalogLink, val page: CatalogPage) : AppRoute()
     data object DomainSettings : AppRoute()
+    data object OfflineDownloads : AppRoute()
 }
 
 @Composable
@@ -88,6 +89,7 @@ fun GetAVAppRoot(
     var currentTab by remember { mutableStateOf(AppTab.HOME) }
     var homeReselectNonce by remember { mutableLongStateOf(0L) }
     var activePreviewId by remember { mutableStateOf<String?>(null) }
+    var playerFullscreen by remember { mutableStateOf(false) }
 
     var searchQuery by remember { mutableStateOf("") }
     var submittedSearch by remember { mutableStateOf<SubmittedSearchState?>(null) }
@@ -108,7 +110,13 @@ fun GetAVAppRoot(
 
     val currentStack = stackFor(currentTab)
     val topRoute = currentStack.lastOrNull()
-    val showBottomBar = topRoute == null
+    val showBottomBar = !(topRoute is AppRoute.Detail && playerFullscreen)
+
+    LaunchedEffect(topRoute) {
+        if (topRoute !is AppRoute.Detail) {
+            playerFullscreen = false
+        }
+    }
 
     fun push(route: AppRoute) {
         activePreviewId = null
@@ -123,6 +131,15 @@ fun GetAVAppRoot(
                 ActorsDirectoryStore.clearViewSessionState()
             }
         }
+    }
+
+    fun popToRoot(tab: AppTab) {
+        activePreviewId = null
+        val stack = stackFor(tab)
+        if (stack.any { it is AppRoute.Directory && it.page == CatalogPage.ACTORS }) {
+            ActorsDirectoryStore.clearViewSessionState()
+        }
+        stack.clear()
     }
 
     fun performSearch(raw: String) {
@@ -220,7 +237,9 @@ fun GetAVAppRoot(
                             onClick = {
                                 activePreviewId = null
                                 if (currentTab == tab) {
-                                    if (tab == AppTab.HOME) {
+                                    if (currentStack.isNotEmpty()) {
+                                        popToRoot(tab)
+                                    } else if (tab == AppTab.HOME) {
                                         homeReselectNonce++
                                     }
                                 } else {
@@ -260,7 +279,8 @@ fun GetAVAppRoot(
                             library = library,
                             onBack = ::pop,
                             onOpenDetail = { push(AppRoute.Detail(it)) },
-                            onOpenCollection = { push(AppRoute.Collection(it)) }
+                            onOpenCollection = { push(AppRoute.Collection(it)) },
+                            onFullscreenChange = { playerFullscreen = it }
                         )
                     }
                 }
@@ -299,6 +319,12 @@ fun GetAVAppRoot(
                 AppRoute.DomainSettings -> {
                     DomainSettingsScreen(onBack = ::pop)
                 }
+                AppRoute.OfflineDownloads -> {
+                    OfflineDownloadsScreen(
+                        onBack = ::pop,
+                        onOpenDetail = { push(AppRoute.Detail(it)) }
+                    )
+                }
                 null -> {
                     when (currentTab) {
                         AppTab.HOME -> HomeScreen(
@@ -328,6 +354,7 @@ fun GetAVAppRoot(
                         AppTab.MINE -> MineScreen(
                             library = library,
                             onOpenDomainSettings = { push(AppRoute.DomainSettings) },
+                            onOpenOfflineDownloads = { push(AppRoute.OfflineDownloads) },
                             onOpenDetail = { push(AppRoute.Detail(it)) }
                         )
                         AppTab.SEARCH -> SearchScreen(

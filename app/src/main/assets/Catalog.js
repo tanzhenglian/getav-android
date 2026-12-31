@@ -663,7 +663,234 @@
       scriptMovieMetaByCode.get(detailSlug) ||
       (!/opengraph-image/i.test(ogRaw) ? url(ogRaw)?.href : null) ||
       null;
-    const recognized = !!(actors.size || tags.size || items.size || filmHeading ||
+
+    // 直接从 Next.js SSR <script> 提取多清晰度 videoSources 与字幕，免除详情页新建隐藏 WebView 的 3-5 秒等待
+    function extractJsonArrayAt(text, openBracketIndex, rscEscaped) {
+      let depth = 0;
+      let inString = false;
+      let escaped = false;
+      for (let i = openBracketIndex; i < text.length; i++) {
+        const ch = text[i];
+        if (rscEscaped) {
+          if (inString) {
+            if (text.startsWith('\\\\\\"', i)) {
+              i += 2;
+              continue;
+            }
+            if (text.startsWith("\\\\", i)) {
+              i += 1;
+              continue;
+            }
+            if (text.startsWith('\\"', i)) {
+              inString = false;
+              i += 1;
+              continue;
+            }
+            if (ch === '"') return null;
+            continue;
+          }
+          if (text.startsWith('\\"', i)) {
+            inString = true;
+            i += 1;
+            continue;
+          }
+          if (ch === '"') return null;
+          if (ch === "[") {
+            depth++;
+          } else if (ch === "]") {
+            depth--;
+            if (depth === 0) return text.slice(openBracketIndex, i + 1);
+          }
+          continue;
+        }
+        if (inString) {
+          if (escaped) {
+            escaped = false;
+          } else if (ch === "\\") {
+            escaped = true;
+          } else if (ch === '"') {
+            inString = false;
+          }
+          continue;
+        }
+        if (ch === '"') {
+          inString = true;
+        } else if (ch === "[") {
+          depth++;
+        } else if (ch === "]") {
+          depth--;
+          if (depth === 0) return text.slice(openBracketIndex, i + 1);
+        }
+      }
+      return null;
+    }
+
+    function parseScriptJsonArray(key) {
+      const escapedNeedle = `\\"${key}\\":`;
+      const rawNeedle = `"${key}":`;
+      for (const s of d.querySelectorAll("script")) {
+        const content = s.textContent || "";
+        if (!content.includes(key)) continue;
+        const escapedIdx = content.indexOf(escapedNeedle + "[");
+        if (escapedIdx >= 0) {
+          const start = content.indexOf("[", escapedIdx);
+          const slice = extractJsonArrayAt(content, start, true);
+          if (slice) {
+            try {
+              const decoded = JSON.parse('"' + slice + '"');
+              const parsed = JSON.parse(decoded);
+              if (Array.isArray(parsed) && parsed.length) return parsed;
+            } catch {}
+          }
+        }
+        const rawIdx = content.indexOf(rawNeedle + "[");
+        if (rawIdx >= 0) {
+          const start = content.indexOf("[", rawIdx);
+          const slice = extractJsonArrayAt(content, start, false);
+          if (slice) {
+            try {
+              const parsed = JSON.parse(slice);
+              if (Array.isArray(parsed) && parsed.length) return parsed;
+            } catch {}
+          }
+        }
+      }
+      return [];
+    }
+
+    function cleanMediaHref(raw) {
+      if (!raw || typeof raw !== "string") return "";
+      const u = url(raw);
+      if (!u || u.username || u.password) return "";
+      if (/(?:^|[/.\-_])(preview|trailer|thumbnail|ads?|preroll|vast|banner|promo)(?:[/.\-_]|$)/i.test(u.pathname)) return "";
+      if (/(?:doubleclick|googlesyndication|exoclick|juicyads|trafficjunky|camsk5|stripchat|chaturbate)/i.test(u.hostname)) return "";
+      return u.href;
+    }
+
+    function extractSsrMedia() {
+      const rawSources = parseScriptJsonArray("videoSources");
+      if (!rawSources.length) return null;
+      const qualitySpec = {
+        "4k": {height: 2160, width: 3840, bandwidth: 4500000, name: "4K"},
+        "2160p": {height: 2160, width: 3840, bandwidth: 4500000, name: "2160p"},
+        "1440p": {height: 1440, width: 2560, bandwidth: 2600000, name: "1440p"},
+        "1080p": {height: 1080, width: 1920, bandwidth: 1400000, name: "1080p"},
+        "720p": {height: 720, width: 1280, bandwidth: 850000, name: "720p"},
+        "480p": {height: 480, width: 854, bandwidth: 450000, name: "480p"},
+        "360p": {height: 360, width: 640, bandwidth: 300000, name: "360p"},
+        "240p": {height: 240, width: 426, bandwidth: 180000, name: "240p"}
+      };
+      const sourceFamily = rawType => {
+        const t = String(rawType || "").trim().toLowerCase();
+        if (/cn|sub|中字|字幕/.test(t)) return "cn";
+        if (/^(?:uc|u(?:$|[_-])|cracked)/.test(t) || /uc|cracked|無碼|无码/.test(t)) return "uc";
+        return "raw";
+      };
+      const familyRank = (fam, maxHeight) => {
+        if (fam === "uc") return 0;
+        if (fam === "raw" && maxHeight >= 2160) return 1;
+        if (fam === "raw") return 2;
+        return 3;
+      };
+      const groups = new Map();
+      for (const s of rawSources) {
+        if (!s || typeof s !== "object") continue;
+        if (String(s.source || "").toLowerCase() === "streamtape") continue;
+        const u = cleanMediaHref(s.url);
+        if (!u) continue;
+        const rawType = String(s.type || "default").toLowerCase();
+        const qMatch = rawType.match(/(?:^|[_-])(4k|2160p|1440p|1080p|720p|480p|360p|240p)$/);
+        const qKey = qMatch ? qMatch[1] : "";
+        const spec = qKey ? qualitySpec[qKey] : null;
+        const fam = sourceFamily(rawType);
+        const priority = Number(s.priority) || 0;
+        if (!groups.has(fam)) {
+          groups.set(fam, {fam, maxPriority: priority, maxHeight: spec?.height || 0, variants: new Map()});
+        }
+        const g = groups.get(fam);
+        if (priority > g.maxPriority) g.maxPriority = priority;
+        if ((spec?.height || 0) > g.maxHeight) g.maxHeight = spec.height;
+        const dedupeKey = spec ? String(spec.height) : u;
+        const existing = g.variants.get(dedupeKey);
+        if (!existing || priority > existing.priority) {
+          g.variants.set(dedupeKey, {
+            url: u,
+            priority,
+            height: spec?.height || 0,
+            width: spec?.width || 0,
+            bandwidth: spec?.bandwidth || 1400000,
+            name: spec?.name || "default"
+          });
+        }
+      }
+      if (!groups.size) return null;
+      // 默认优先无码（uc）-> 4K 原版 -> 原版 -> 中字（与 iOS 最新片源策略一致）
+      const bestGroup = [...groups.values()].sort((a, b) =>
+        (familyRank(a.fam, a.maxHeight) - familyRank(b.fam, b.maxHeight)) ||
+        (b.maxHeight - a.maxHeight) ||
+        (b.maxPriority - a.maxPriority) ||
+        (b.variants.size - a.variants.size)
+      )[0];
+      const variants = [...bestGroup.variants.values()].sort((a, b) => a.height - b.height);
+      if (!variants.length) return null;
+      const highest = variants[variants.length - 1];
+      let masterPlaylist = null;
+      if (variants.length > 1 && variants.some(v => v.height > 0)) {
+        const lines = ["#EXTM3U", "#EXT-X-VERSION:3"];
+        for (const v of variants) {
+          if (v.height > 0 && v.width > 0) {
+            lines.push(`#EXT-X-STREAM-INF:BANDWIDTH=${v.bandwidth},RESOLUTION=${v.width}x${v.height},NAME="${v.name}"`);
+          } else {
+            lines.push(`#EXT-X-STREAM-INF:BANDWIDTH=${v.bandwidth}`);
+          }
+          lines.push(v.url);
+        }
+        masterPlaylist = lines.join("\n") + "\n";
+      }
+
+      // 提取字幕轨道（优先精校中字）
+      const subByUrl = new Map();
+      const addSub = (rawUrl, label, lang) => {
+        const u = cleanMediaHref(rawUrl);
+        if (!u || !/\.vtt(?:\?|$)/i.test(u)) return;
+        const lower = u.toLowerCase();
+        const detectedLang = lang || (/\/zh[-_]?tw\.vtt/.test(lower) ? "zh-Hant" : /\/zh\.vtt/.test(lower) ? "zh" : "und");
+        const detectedLabel = /\/refined\/zh\.vtt/.test(lower)
+          ? "AI 精校中字"
+          : /\/refined\/zh[-_]?tw\.vtt/.test(lower)
+            ? "AI 精校繁中"
+            : (label || (detectedLang.startsWith("zh") ? "中文字幕" : "字幕"));
+        if (!subByUrl.has(u)) {
+          subByUrl.set(u, {url: u, label: detectedLabel, lang: detectedLang});
+        }
+      };
+      for (const s of parseScriptJsonArray("subtitles")) {
+        if (s && s.filePath) {
+          addSub(s.filePath, s.source === "refined" && /^zh/i.test(s.language || "") ? "AI 精校中字" : "", s.language || "");
+        }
+      }
+      try {
+        const allScripts = [...d.querySelectorAll("script")].map(s => s.textContent || "").join("\n");
+        const vttMatches = allScripts.match(/https?:\/\/[^"'\\\s]+\.vtt(?:\?[^"'\\\s]*)?/gi) || [];
+        for (const raw of vttMatches) addSub(raw, "", "");
+      } catch {}
+      const subPriority = track => {
+        const u = (track.url || "").toLowerCase();
+        const lang = (track.lang || "").toLowerCase();
+        if (/\/refined\/zh\.vtt(?:\?|$)/.test(u)) return 100;
+        if (/\/refined\/zh[-_]?tw\.vtt(?:\?|$)/.test(u)) return 90;
+        if (/\/refined\/[^/]+\.vtt(?:\?|$)/.test(u)) return 80;
+        if (/\/zh\.vtt(?:\?|$)/.test(u) || lang === "zh" || lang === "zh-cn" || lang === "zh-hans") return 60;
+        if (/\/zh[-_]?tw\.vtt(?:\?|$)/.test(u) || lang === "zh-hant" || lang === "zh-tw") return 50;
+        return 10;
+      };
+      const subtitles = [...subByUrl.values()].sort((a, b) => subPriority(b) - subPriority(a)).slice(0, 8);
+      const isHls = !!masterPlaylist || /\.m3u8(?:\?|$)/i.test(highest.url);
+      return {url: highest.url, masterPlaylist, isHls, subtitles};
+    }
+
+    const ssrMedia = extractSsrMedia();
+    const recognized = !!(actors.size || tags.size || items.size || filmHeading || ssrMedia ||
       root.querySelector("video, iframe, media-player, [data-media-player], .vds-video-layout, #player, [data-player], .plyr"));
     if (!isInert && recognized && ![...items.values()].some(f => !!f.cover)) {
       const target = relatedDetails || root.lastElementChild;
@@ -676,7 +903,8 @@
         cover: ogImage,
         actors: [...actors.values()],
         tags: [...tags.values()],
-        hasRelatedSection: items.size > 0 || !!relatedDetails || headings.some(h => /相似|相关|推荐|猜你喜欢|related|similar/i.test(compact(h.textContent)))
+        hasRelatedSection: items.size > 0 || !!relatedDetails || headings.some(h => /相似|相关|推荐|猜你喜欢|related|similar/i.test(compact(h.textContent))),
+        media: ssrMedia
       } : null
     });
   }

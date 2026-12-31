@@ -29,13 +29,24 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Downloading
+import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PauseCircleOutline
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.AssistChipDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -43,6 +54,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -70,10 +82,16 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.media3.common.util.UnstableApi
 import io.github.tanzhenglian.getav.android.data.FilmLibrary
+import io.github.tanzhenglian.getav.android.data.OfflineDownloadManager
+import io.github.tanzhenglian.getav.android.data.OfflineDownloadRules
+import io.github.tanzhenglian.getav.android.data.OfflineDownloadStatus
+import io.github.tanzhenglian.getav.android.data.OfflineMovieRecord
+import io.github.tanzhenglian.getav.android.data.OfflineQualityVariant
 import io.github.tanzhenglian.getav.android.data.Site
 import io.github.tanzhenglian.getav.android.model.CatalogLink
 import io.github.tanzhenglian.getav.android.model.CatalogPage
 import io.github.tanzhenglian.getav.android.model.Film
+import io.github.tanzhenglian.getav.android.model.FilmMetadata
 import io.github.tanzhenglian.getav.android.ui.components.CenteredVerificationOverlay
 import io.github.tanzhenglian.getav.android.ui.components.FilmAccessConfirmationOverlay
 import io.github.tanzhenglian.getav.android.ui.components.FilmTile
@@ -87,8 +105,13 @@ import io.github.tanzhenglian.getav.android.web.CatalogSession
 import io.github.tanzhenglian.getav.android.web.CatalogState
 import io.github.tanzhenglian.getav.android.web.MediaPlaybackSession
 import io.github.tanzhenglian.getav.android.web.PlaybackMode
+import io.github.tanzhenglian.getav.android.web.SiteFetcher
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
+
+private val DetailOfflineGreen = Color(0xFF4ADE80)
+private val DetailOfflineOrange = Color(0xFFFB923C)
 
 @OptIn(UnstableApi::class)
 @kotlin.OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -98,7 +121,8 @@ fun FilmDetailScreen(
     library: FilmLibrary,
     onBack: () -> Unit,
     onOpenDetail: (Film) -> Unit,
-    onOpenCollection: (CatalogLink) -> Unit
+    onOpenCollection: (CatalogLink) -> Unit,
+    onFullscreenChange: (Boolean) -> Unit = {}
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -117,10 +141,18 @@ fun FilmDetailScreen(
     val detailState by detailCatalog.state.collectAsState()
     val finishedReadingRelated by detailCatalog.finishedReadingRelated.collectAsState()
     val detailVerifyNonce by detailCatalog.verificationSheetNonce.collectAsState()
+    val hasDetailWebView by detailCatalog.hasWebViewFlow.collectAsState()
 
     val playbackMode by playback.mode.collectAsState()
     val timeline by playback.timeline.collectAsState()
     val hasPlayed by playback.hasPlayed.collectAsState()
+    val sessionDownloadVariants by playback.downloadableVariants.collectAsState()
+
+    val offlineDownloads = remember(context) { OfflineDownloadManager.getInstance(context) }
+    val offlineRecords by offlineDownloads.records.collectAsState()
+    val offlineRecord = remember(offlineRecords, originalFilm.libraryKey) {
+        offlineRecords.firstOrNull { it.id == originalFilm.libraryKey }
+    }
 
     val rate by library.playerRate.collectAsState()
     val favorites by library.favorites.collectAsState()
@@ -134,6 +166,23 @@ fun FilmDetailScreen(
     }
     val isFavorite = film.libraryKey in favKeys
 
+    val availableDownloadVariants = remember(sessionDownloadVariants, metadata, resolvedUrl) {
+        if (sessionDownloadVariants.isNotEmpty()) {
+            sessionDownloadVariants
+        } else {
+            val ssr = metadata?.media
+            if (ssr != null) {
+                OfflineDownloadRules.parseSelectableVariants(
+                    masterPlaylist = ssr.masterPlaylist,
+                    fallbackUrl = ssr.url,
+                    baseUrl = resolvedUrl
+                )
+            } else {
+                emptyList()
+            }
+        }
+    }
+
     var isFullscreen by remember { mutableStateOf(false) }
     var showJumpDialog by remember { mutableStateOf(false) }
     var showingDetailSite by remember { mutableStateOf(false) }
@@ -141,8 +190,35 @@ fun FilmDetailScreen(
     var titleExpanded by remember { mutableStateOf(false) }
     var isRefreshing by remember { mutableStateOf(false) }
     var activePreviewId by remember { mutableStateOf<String?>(null) }
+    var showQualityPicker by remember { mutableStateOf(false) }
+    var showOfflineActions by remember { mutableStateOf(false) }
+    var downloadNotice by remember { mutableStateOf<String?>(null) }
 
     val latestFilm by rememberUpdatedState(film)
+    val latestRate by rememberUpdatedState(rate)
+    val useUnifiedSsrFastPath = remember(resolvedUrl) { SiteFetcher.isAvailable }
+    var playbackStarted by remember(resolvedUrl) { mutableStateOf(false) }
+    var playingOffline by remember(resolvedUrl) { mutableStateOf(false) }
+
+    fun beginOfflineDownload(variant: OfflineQualityVariant) {
+        val ctx = playback.activeDownloadContext()
+        val ssr = metadata?.media
+        when {
+            ctx != null -> offlineDownloads.startDownload(
+                film = latestFilm,
+                variant = variant,
+                source = ctx.first,
+                subtitle = ctx.second
+            )
+            ssr != null -> offlineDownloads.startDownload(
+                film = latestFilm,
+                variant = variant,
+                media = ssr,
+                pageUrl = resolvedUrl
+            )
+            else -> downloadNotice = "片源仍在加载中，请稍候开始播放后再点离线缓存。"
+        }
+    }
 
     fun saveProgress() {
         if (!playback.hasPlayed.value) return
@@ -151,30 +227,84 @@ fun FilmDetailScreen(
     }
 
     FullscreenOrientationEffect(isFullscreen = isFullscreen)
+    LaunchedEffect(isFullscreen) { onFullscreenChange(isFullscreen) }
 
     BackHandler(enabled = isFullscreen) {
         isFullscreen = false
     }
 
     DisposableEffect(detailCatalog, playback) {
-        playback.start(
-            atSeconds = library.resumeTime(film),
-            rate = rate,
-            volume = 1.0
-        )
+        val completedOffline = offlineDownloads.completedRecord(originalFilm.libraryKey)
+        if (completedOffline != null) {
+            playbackStarted = true
+            playingOffline = true
+            playback.startWithOfflineRecord(
+                record = completedOffline,
+                movieDir = offlineDownloads.movieDirectory(completedOffline),
+                atSeconds = library.resumeTime(film),
+                rate = rate,
+                volume = 1.0
+            )
+            if (useUnifiedSsrFastPath) {
+                detailCatalog.activate()
+            }
+        } else if (useUnifiedSsrFastPath) {
+            // 同源抓取可用时只发 1 次 SSR 请求，同时拿回详情元数据与多清晰度片源，免除新建隐藏 WebView
+            detailCatalog.activate()
+        } else {
+            playbackStarted = true
+            playback.start(
+                atSeconds = library.resumeTime(film),
+                rate = rate,
+                volume = 1.0
+            )
+        }
         onDispose {
+            onFullscreenChange(false)
             saveProgress()
             detailCatalog.destroy()
             playback.stop()
         }
     }
 
-    // 严格等待视频解析离开 Loading 态后再激活详情元数据抓取；若播放器已触发限流/封禁则同步结束详情加载态
-    LaunchedEffect(detailCatalog, playbackMode) {
+    // SSR 快路径结果回来后直接驱动原生播放器起播；仅在未提取到 SSR 片源时才回退隐藏 WebView 解析
+    LaunchedEffect(useUnifiedSsrFastPath, detailState, metadata) {
+        if (!useUnifiedSsrFastPath || playbackStarted) return@LaunchedEffect
+        val ssrMedia = metadata?.media
+        if (ssrMedia != null) {
+            playbackStarted = true
+            playback.startWithDirectSource(
+                media = ssrMedia,
+                pageUrl = resolvedUrl,
+                atSeconds = library.resumeTime(latestFilm),
+                rate = latestRate,
+                volume = 1.0
+            )
+            return@LaunchedEffect
+        }
+        val detailErr = detailState as? CatalogState.Error
+        if (detailErr != null && detailErr.isRateLimited) {
+            playbackStarted = true
+            playback.failExternalError(detailErr.message, isRateLimited = true)
+            return@LaunchedEffect
+        }
+        if (detailState == CatalogState.Ready || detailErr != null) {
+            playbackStarted = true
+            playback.start(
+                atSeconds = library.resumeTime(latestFilm),
+                rate = latestRate,
+                volume = 1.0
+            )
+        }
+    }
+
+    // 非快路径下等待播放器离开 Loading 再抓详情；若播放器触发限流/封禁则同步熔断详情加载态
+    LaunchedEffect(detailCatalog, playbackMode, useUnifiedSsrFastPath, playingOffline) {
+        if (playingOffline) return@LaunchedEffect
         val errorMode = playbackMode as? PlaybackMode.Error
         if (errorMode != null && errorMode.isRateLimited) {
-            detailCatalog.abortForExternalError(errorMode.message)
-        } else if (playbackMode != PlaybackMode.Loading) {
+            detailCatalog.abortForExternalError(errorMode.message, isRateLimited = true)
+        } else if (!useUnifiedSsrFastPath && playbackMode != PlaybackMode.Loading) {
             detailCatalog.activate()
         }
     }
@@ -202,13 +332,13 @@ fun FilmDetailScreen(
     }
 
     val needsDetailVerify = detailState == CatalogState.Website
-    LaunchedEffect(detailVerifyNonce) {
-        if (detailVerifyNonce > 0 && needsDetailVerify) showingDetailSite = true
+    LaunchedEffect(detailVerifyNonce, playingOffline) {
+        if (!playingOffline && detailVerifyNonce > 0 && needsDetailVerify) showingDetailSite = true
     }
-    LaunchedEffect(needsDetailVerify) {
-        if (needsDetailVerify) {
+    LaunchedEffect(needsDetailVerify, playingOffline) {
+        if (needsDetailVerify && !playingOffline) {
             showingDetailSite = true
-        } else if (showingDetailSite) {
+        } else if (showingDetailSite && !needsDetailVerify) {
             delay(50L)
             if (detailCatalog.state.value != CatalogState.Website) {
                 showingDetailSite = false
@@ -224,7 +354,7 @@ fun FilmDetailScreen(
             .background(Ink)
     ) {
         // 详情页后台 WebView（按需创建后挂载，验证弹窗展示时自动让位）
-        if (detailCatalog.hasWebView && !showingDetailSite) {
+        if (hasDetailWebView && !showingDetailSite) {
             WebViewContainer(
                 webView = detailCatalog.webView,
                 modifier = Modifier
@@ -277,6 +407,10 @@ fun FilmDetailScreen(
                             relatedFilms = relatedFilms,
                             finishedReadingRelated = finishedReadingRelated,
                             isFavorite = isFavorite,
+                            offlineRecord = offlineRecord,
+                            availableDownloadVariants = availableDownloadVariants,
+                            showQualityPicker = showQualityPicker,
+                            showOfflineActions = showOfflineActions,
                             titleExpanded = titleExpanded,
                             isRefreshing = isRefreshing,
                             cardPreviews = cardPreviews,
@@ -284,6 +418,33 @@ fun FilmDetailScreen(
                             activePreviewId = activePreviewId,
                             onToggleTitle = { titleExpanded = !titleExpanded },
                             onToggleFavorite = { library.toggleFavorite(film) },
+                            onOfflineClick = {
+                                if (offlineRecord != null) {
+                                    showOfflineActions = true
+                                } else if (availableDownloadVariants.isEmpty()) {
+                                    downloadNotice = "正在读取清晰度，请稍候重试。"
+                                } else {
+                                    showQualityPicker = true
+                                }
+                            },
+                            onDismissQualityPicker = { showQualityPicker = false },
+                            onSelectQuality = { variant ->
+                                showQualityPicker = false
+                                beginOfflineDownload(variant)
+                            },
+                            onDismissOfflineActions = { showOfflineActions = false },
+                            onPauseOffline = {
+                                showOfflineActions = false
+                                offlineRecord?.let { offlineDownloads.pause(it.id) }
+                            },
+                            onResumeOffline = {
+                                showOfflineActions = false
+                                offlineRecord?.let { offlineDownloads.resume(it.id) }
+                            },
+                            onDeleteOffline = {
+                                showOfflineActions = false
+                                offlineRecord?.let { offlineDownloads.delete(it.id) }
+                            },
                             onToggleItemFavorite = { library.toggleFavorite(it) },
                             onTogglePreview = { activePreviewId = it },
                             onRefresh = {
@@ -334,6 +495,10 @@ fun FilmDetailScreen(
                             relatedFilms = relatedFilms,
                             finishedReadingRelated = finishedReadingRelated,
                             isFavorite = isFavorite,
+                            offlineRecord = offlineRecord,
+                            availableDownloadVariants = availableDownloadVariants,
+                            showQualityPicker = showQualityPicker,
+                            showOfflineActions = showOfflineActions,
                             titleExpanded = titleExpanded,
                             isRefreshing = isRefreshing,
                             cardPreviews = cardPreviews,
@@ -341,6 +506,33 @@ fun FilmDetailScreen(
                             activePreviewId = activePreviewId,
                             onToggleTitle = { titleExpanded = !titleExpanded },
                             onToggleFavorite = { library.toggleFavorite(film) },
+                            onOfflineClick = {
+                                if (offlineRecord != null) {
+                                    showOfflineActions = true
+                                } else if (availableDownloadVariants.isEmpty()) {
+                                    downloadNotice = "正在读取清晰度，请稍候重试。"
+                                } else {
+                                    showQualityPicker = true
+                                }
+                            },
+                            onDismissQualityPicker = { showQualityPicker = false },
+                            onSelectQuality = { variant ->
+                                showQualityPicker = false
+                                beginOfflineDownload(variant)
+                            },
+                            onDismissOfflineActions = { showOfflineActions = false },
+                            onPauseOffline = {
+                                showOfflineActions = false
+                                offlineRecord?.let { offlineDownloads.pause(it.id) }
+                            },
+                            onResumeOffline = {
+                                showOfflineActions = false
+                                offlineRecord?.let { offlineDownloads.resume(it.id) }
+                            },
+                            onDeleteOffline = {
+                                showOfflineActions = false
+                                offlineRecord?.let { offlineDownloads.delete(it.id) }
+                            },
                             onToggleItemFavorite = { library.toggleFavorite(it) },
                             onTogglePreview = { activePreviewId = it },
                             onRefresh = {
@@ -395,17 +587,32 @@ fun FilmDetailScreen(
             onSeek = { playback.seek(it) }
         )
     }
+
+    downloadNotice?.let { message ->
+        AlertDialog(
+            onDismissRequest = { downloadNotice = null },
+            title = { Text("无法离线缓存") },
+            text = { Text(message) },
+            confirmButton = {
+                TextButton(onClick = { downloadNotice = null }) { Text("知道了") }
+            }
+        )
+    }
 }
 
 @kotlin.OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 private fun DetailContentScroll(
     film: Film,
-    metadata: io.github.tanzhenglian.getav.android.model.FilmMetadata?,
+    metadata: FilmMetadata?,
     detailState: CatalogState,
     relatedFilms: List<Film>,
     finishedReadingRelated: Boolean,
     isFavorite: Boolean,
+    offlineRecord: OfflineMovieRecord?,
+    availableDownloadVariants: List<OfflineQualityVariant>,
+    showQualityPicker: Boolean,
+    showOfflineActions: Boolean,
     titleExpanded: Boolean,
     isRefreshing: Boolean,
     cardPreviews: Boolean,
@@ -413,6 +620,13 @@ private fun DetailContentScroll(
     activePreviewId: String?,
     onToggleTitle: () -> Unit,
     onToggleFavorite: () -> Unit,
+    onOfflineClick: () -> Unit,
+    onDismissQualityPicker: () -> Unit,
+    onSelectQuality: (OfflineQualityVariant) -> Unit,
+    onDismissOfflineActions: () -> Unit,
+    onPauseOffline: () -> Unit,
+    onResumeOffline: () -> Unit,
+    onDeleteOffline: () -> Unit,
     onToggleItemFavorite: (Film) -> Unit,
     onTogglePreview: (String?) -> Unit,
     onRefresh: () -> Unit,
@@ -464,6 +678,87 @@ private fun DetailContentScroll(
                                 )
                             }
                             Spacer(modifier = Modifier.weight(1f))
+                            Box {
+                                DetailOfflinePill(
+                                    record = offlineRecord,
+                                    onClick = onOfflineClick
+                                )
+                                DropdownMenu(
+                                    expanded = showQualityPicker && offlineRecord == null,
+                                    onDismissRequest = onDismissQualityPicker,
+                                    containerColor = InkCard
+                                ) {
+                                    availableDownloadVariants.forEachIndexed { index, variant ->
+                                        if (index > 0) {
+                                            HorizontalDivider(color = SubtleBorder)
+                                        }
+                                        DropdownMenuItem(
+                                            text = {
+                                                Text(
+                                                    text = variant.shortLabel,
+                                                    fontWeight = FontWeight.Medium
+                                                )
+                                            },
+                                            onClick = { onSelectQuality(variant) }
+                                        )
+                                    }
+                                }
+                                DropdownMenu(
+                                    expanded = showOfflineActions && offlineRecord != null,
+                                    onDismissRequest = onDismissOfflineActions,
+                                    containerColor = InkCard
+                                ) {
+                                    val rec = offlineRecord
+                                    if (rec?.status == OfflineDownloadStatus.DOWNLOADING) {
+                                        DropdownMenuItem(
+                                            text = { Text("暂停下载", fontWeight = FontWeight.Medium) },
+                                            leadingIcon = {
+                                                Icon(
+                                                    imageVector = Icons.Default.Pause,
+                                                    contentDescription = null,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                            },
+                                            onClick = onPauseOffline
+                                        )
+                                        HorizontalDivider(color = SubtleBorder)
+                                    } else if (rec?.status == OfflineDownloadStatus.PAUSED ||
+                                        rec?.status == OfflineDownloadStatus.FAILED
+                                    ) {
+                                        DropdownMenuItem(
+                                            text = { Text("继续下载", fontWeight = FontWeight.Medium) },
+                                            leadingIcon = {
+                                                Icon(
+                                                    imageVector = Icons.Default.PlayArrow,
+                                                    contentDescription = null,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                            },
+                                            onClick = onResumeOffline
+                                        )
+                                        HorizontalDivider(color = SubtleBorder)
+                                    }
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                text = "删除缓存",
+                                                color = MaterialTheme.colorScheme.error,
+                                                fontWeight = FontWeight.Medium
+                                            )
+                                        },
+                                        leadingIcon = {
+                                            Icon(
+                                                imageVector = Icons.Default.DeleteOutline,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.error,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        },
+                                        onClick = onDeleteOffline
+                                    )
+                                }
+                            }
+                            Spacer(modifier = Modifier.width(8.dp))
                             Surface(
                                 color = InkCard,
                                 shape = CircleShape,
@@ -635,6 +930,62 @@ private fun DetailContentScroll(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun DetailOfflinePill(
+    record: OfflineMovieRecord?,
+    onClick: () -> Unit
+) {
+    val (label, icon, tint) = when (record?.status) {
+        null -> Triple("离线缓存", Icons.Default.Download, Color.White)
+        OfflineDownloadStatus.COMPLETED -> Triple(
+            "已离线 · ${record.qualityLabel}",
+            Icons.Default.CheckCircle,
+            DetailOfflineGreen
+        )
+        OfflineDownloadStatus.DOWNLOADING -> Triple(
+            "缓存 ${(record.progress * 100f).roundToInt()}%",
+            Icons.Default.Downloading,
+            Rose
+        )
+        OfflineDownloadStatus.PAUSED -> Triple(
+            "已暂停 ${(record.progress * 100f).roundToInt()}%",
+            Icons.Default.PauseCircleOutline,
+            DetailOfflineOrange
+        )
+        OfflineDownloadStatus.FAILED -> Triple(
+            "缓存失败",
+            Icons.Default.ErrorOutline,
+            MaterialTheme.colorScheme.error
+        )
+    }
+    Surface(
+        color = InkCard,
+        shape = CircleShape,
+        modifier = Modifier
+            .clip(CircleShape)
+            .clickable(onClick = onClick)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = tint,
+                modifier = Modifier.size(16.dp)
+            )
+            Text(
+                text = label,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Medium,
+                color = tint
+            )
         }
     }
 }
