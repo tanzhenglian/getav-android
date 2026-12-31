@@ -1535,7 +1535,13 @@ class StarsApiClientAndCacheTest {
             assertTrue(js.contains("bandwidth: 2400000"))
             assertTrue(js.contains("bandwidth: 1100000"))
             assertTrue(js.contains(".replace(/\\\\u002f/gi, \"/\")"))
+            assertTrue(js.contains("normalizeSubUrl"))
+            assertTrue(js.contains("parseScriptJsonArray(\"subtitles\")"))
+            assertTrue(js.contains("s.filePath || s.path || s.url || s.src"))
+            assertTrue(js.contains("relVttRe"))
+            assertTrue(js.contains("subDiag"))
         }
+        assertTrue(filmMediaFile.readText().contains("document.querySelectorAll(\"track[src]\")"))
     }
 
     @OptIn(UnstableApi::class)

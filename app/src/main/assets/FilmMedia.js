@@ -67,10 +67,18 @@
     return 10;
   }
 
+  function normalizeSubUrl(raw) {
+    if (!raw || typeof raw !== "string") return "";
+    const cleaned = raw.trim().replace(/\\\//g, "/").replace(/\\u0026/gi, "&").replace(/\\u002f/gi, "/");
+    if (!cleaned) return "";
+    if (/^https?:\/\//i.test(cleaned) || cleaned.startsWith("/")) return cleaned;
+    return "/" + cleaned;
+  }
+
   function collectSubtitles(main, fiberMovie) {
     const byUrl = new Map();
     const addTrack = (rawUrl, label, lang) => {
-      const u = mediaURL(rawUrl);
+      const u = mediaURL(normalizeSubUrl(rawUrl));
       if (!u) return;
       const lower = u.toLowerCase();
       const detectedLang = lang || (/\/zh[-_]?tw\.vtt/.test(lower) ? "zh-Hant" : /\/zh\.vtt/.test(lower) ? "zh" : "und");
@@ -83,17 +91,23 @@
         byUrl.set(u, {url: u, label: detectedLabel, lang: detectedLang});
       }
     };
-    if (Array.isArray(fiberMovie?.subtitles)) {
-      for (const s of fiberMovie.subtitles) {
-        if (s && s.filePath) {
-          addTrack(s.filePath, s.source === "refined" && /^zh/i.test(s.language || "") ? "AI 精校中字" : "", s.language || "");
+    const ingestSubtitleObjects = list => {
+      if (!Array.isArray(list)) return;
+      for (const s of list) {
+        if (!s || typeof s !== "object") continue;
+        const candidate = s.filePath || s.path || s.url || s.src || "";
+        if (candidate) {
+          const lang = String(s.language || s.lang || "");
+          const lbl = s.source === "refined" && /^zh/i.test(lang) ? "AI 精校中字" : String(s.label || "");
+          addTrack(candidate, lbl, lang);
         }
       }
-    }
-    if (main) {
-      for (const t of main.querySelectorAll("track[src]")) {
-        addTrack(t.getAttribute("src"), t.label, t.srclang);
-      }
+    };
+    const resolvedFiber = fiberMovie || findFiberMovie(main);
+    ingestSubtitleObjects(resolvedFiber?.subtitles);
+    ingestSubtitleObjects(parseScriptJsonArray("subtitles"));
+    for (const t of document.querySelectorAll("track[src]")) {
+      addTrack(t.getAttribute("src"), t.label || t.getAttribute("label") || "", t.srclang || t.getAttribute("srclang") || "");
     }
     for (const e of performance.getEntriesByType("resource")) {
       if (/\.vtt(?:\?|$)/i.test(e.name)) {
@@ -111,10 +125,28 @@
       for (const raw of vttMatches) {
         addTrack(raw, "", "");
       }
+      const relVttRe = /["'](\/[^"'\\\s]+\.vtt(?:\?[^"'\\\s]*)?)["']/gi;
+      let relMatch;
+      while ((relMatch = relVttRe.exec(scriptText)) !== null) {
+        addTrack(relMatch[1], "", "");
+      }
     } catch {}
     return [...byUrl.values()]
       .sort((a, b) => subtitlePriority(b) - subtitlePriority(a))
       .slice(0, 8);
+  }
+
+  function buildSubDiag(main, fiberMovie) {
+    try {
+      const f = fiberMovie || findFiberMovie(main);
+      const arr = parseScriptJsonArray("subtitles");
+      const tracks = document.querySelectorAll("track").length;
+      const fSubs = Array.isArray(f?.subtitles) ? f.subtitles : [];
+      const sample = fSubs[0] || arr[0] || null;
+      return `fiber=${fSubs.length} arr=${arr.length} track=${tracks} sample=${JSON.stringify(sample).slice(0, 120)}`;
+    } catch {
+      return "";
+    }
   }
 
   function findFiberMovie(anchorEl) {
@@ -199,12 +231,12 @@
     return null;
   }
 
-  function parseVideoSourcesFromScripts() {
-    const escapedNeedle = '\\"videoSources\\":[';
-    const rawNeedle = '"videoSources":[';
+  function parseScriptJsonArray(key) {
+    const escapedNeedle = `\\"${key}\\":[`;
+    const rawNeedle = `"${key}":[`;
     for (const s of document.querySelectorAll("script")) {
       const content = s.textContent || "";
-      if (!content.includes("videoSources")) continue;
+      if (!content.includes(key)) continue;
       let searchFrom = 0;
       while (searchFrom < content.length) {
         const escapedIdx = content.indexOf(escapedNeedle, searchFrom);
@@ -236,6 +268,10 @@
       }
     }
     return [];
+  }
+
+  function parseVideoSourcesFromScripts() {
+    return parseScriptJsonArray("videoSources");
   }
 
   function buildMasterFromVideoSources(fiberMovie) {
@@ -375,6 +411,7 @@
     const fiberMovie = findFiberMovie(main);
     const structured = buildMasterFromVideoSources(fiberMovie);
     if (structured) {
+      const subs = collectSubtitles(main, fiberMovie);
       return {
         kind: "media",
         url: structured.url,
@@ -385,7 +422,8 @@
         cors: true,
         origins: structured.origins,
         playlists: structured.playlists,
-        subtitles: collectSubtitles(main, fiberMovie)
+        subtitles: subs,
+        subDiag: subs.length ? "" : buildSubDiag(main, fiberMovie)
       };
     }
 
@@ -452,6 +490,7 @@
         const u = mediaURL(e.name);
         if (u && /\.(?:m3u8|m4s|mp4|ts|aac|vtt)$/i.test(new URL(u).pathname)) origins.add(new URL(u).origin);
       }
+      const subs = collectSubtitles(main, fiberMovie);
       return {
         kind: "media",
         url,
@@ -461,7 +500,8 @@
         cors: !!chosen || (main && main.crossOrigin !== null),
         origins: [...origins],
         playlists: [...playlists],
-        subtitles: collectSubtitles(main, fiberMovie)
+        subtitles: subs,
+        subDiag: subs.length ? "" : buildSubDiag(main, fiberMovie)
       };
     }
 

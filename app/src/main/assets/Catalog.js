@@ -860,8 +860,15 @@
 
       // 提取字幕轨道（优先精校中字）
       const subByUrl = new Map();
+      const normalizeSubUrl = raw => {
+        if (!raw || typeof raw !== "string") return "";
+        const cleaned = raw.trim().replace(/\\\//g, "/").replace(/\\u0026/gi, "&").replace(/\\u002f/gi, "/");
+        if (!cleaned) return "";
+        if (/^https?:\/\//i.test(cleaned) || cleaned.startsWith("/")) return cleaned;
+        return "/" + cleaned;
+      };
       const addSub = (rawUrl, label, lang) => {
-        const u = cleanMediaHref(rawUrl);
+        const u = cleanMediaHref(normalizeSubUrl(rawUrl));
         if (!u || !/\.vtt(?:\?|$)/i.test(u)) return;
         const lower = u.toLowerCase();
         const detectedLang = lang || (/\/zh[-_]?tw\.vtt/.test(lower) ? "zh-Hant" : /\/zh\.vtt/.test(lower) ? "zh" : "und");
@@ -874,9 +881,14 @@
           subByUrl.set(u, {url: u, label: detectedLabel, lang: detectedLang});
         }
       };
-      for (const s of parseScriptJsonArray("subtitles")) {
-        if (s && s.filePath) {
-          addSub(s.filePath, s.source === "refined" && /^zh/i.test(s.language || "") ? "AI 精校中字" : "", s.language || "");
+      const rawSubEntries = parseScriptJsonArray("subtitles");
+      for (const s of rawSubEntries) {
+        if (!s || typeof s !== "object") continue;
+        const candidate = s.filePath || s.path || s.url || s.src || "";
+        if (candidate) {
+          const lang = String(s.language || s.lang || "");
+          const lbl = s.source === "refined" && /^zh/i.test(lang) ? "AI 精校中字" : String(s.label || "");
+          addSub(candidate, lbl, lang);
         }
       }
       try {
@@ -891,6 +903,11 @@
           .replace(/\\u002f/gi, "/");
         const vttMatches = allScripts.match(/https?:\/\/[^"'\\\s]+\.vtt(?:\?[^"'\\\s]*)?/gi) || [];
         for (const raw of vttMatches) addSub(raw, "", "");
+        const relVttRe = /["'](\/[^"'\\\s]+\.vtt(?:\?[^"'\\\s]*)?)["']/gi;
+        let relMatch;
+        while ((relMatch = relVttRe.exec(allScripts)) !== null) {
+          addSub(relMatch[1], "", "");
+        }
       } catch {}
       const subPriority = track => {
         const u = (track.url || "").toLowerCase();
@@ -903,8 +920,9 @@
         return 10;
       };
       const subtitles = [...subByUrl.values()].sort((a, b) => subPriority(b) - subPriority(a)).slice(0, 8);
+      const subDiag = subtitles.length ? "" : `arr=${rawSubEntries.length} sample=${JSON.stringify(rawSubEntries[0] || null).slice(0, 120)}`;
       const isHls = !!masterPlaylist || /(?:\.m3u8|\/index\.txt)(?:\?|$)/i.test(highest.url);
-      return {url: highest.url, masterPlaylist, isHls, subtitles};
+      return {url: highest.url, masterPlaylist, isHls, subtitles, subDiag};
     }
 
     const ssrMedia = extractSsrMedia();
