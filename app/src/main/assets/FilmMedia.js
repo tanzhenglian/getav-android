@@ -67,18 +67,18 @@
     return 10;
   }
 
-  function normalizeSubUrl(raw) {
+  function normalizeSubUrl(raw, rootRelative = true) {
     if (!raw || typeof raw !== "string") return "";
     const cleaned = raw.trim().replace(/\\\//g, "/").replace(/\\u0026/gi, "&").replace(/\\u002f/gi, "/");
     if (!cleaned) return "";
-    if (/^https?:\/\//i.test(cleaned) || cleaned.startsWith("/")) return cleaned;
+    if (!rootRelative || /^https?:\/\//i.test(cleaned) || cleaned.startsWith("/")) return cleaned;
     return "/" + cleaned;
   }
 
   function collectSubtitles(main, fiberMovie) {
     const byUrl = new Map();
-    const addTrack = (rawUrl, label, lang) => {
-      const u = mediaURL(normalizeSubUrl(rawUrl));
+    const addTrack = (rawUrl, label, lang, rootRelative = true) => {
+      const u = mediaURL(normalizeSubUrl(rawUrl, rootRelative));
       if (!u) return;
       const lower = u.toLowerCase();
       const detectedLang = lang || (/\/zh[-_]?tw\.vtt/.test(lower) ? "zh-Hant" : /\/zh\.vtt/.test(lower) ? "zh" : "und");
@@ -99,7 +99,7 @@
         if (candidate) {
           const lang = String(s.language || s.lang || "");
           const lbl = s.source === "refined" && /^zh/i.test(lang) ? "AI 精校中字" : String(s.label || "");
-          addTrack(candidate, lbl, lang);
+          addTrack(candidate, lbl, lang, true);
         }
       }
     };
@@ -107,7 +107,7 @@
     ingestSubtitleObjects(resolvedFiber?.subtitles);
     ingestSubtitleObjects(parseScriptJsonArray("subtitles"));
     for (const t of document.querySelectorAll("track[src]")) {
-      addTrack(t.getAttribute("src"), t.label || t.getAttribute("label") || "", t.srclang || t.getAttribute("srclang") || "");
+      addTrack(t.getAttribute("src"), t.label || t.getAttribute("label") || "", t.srclang || t.getAttribute("srclang") || "", false);
     }
     for (const e of performance.getEntriesByType("resource")) {
       if (/\.vtt(?:\?|$)/i.test(e.name)) {
@@ -232,39 +232,53 @@
   }
 
   function parseScriptJsonArray(key) {
-    const escapedNeedle = `\\"${key}\\":[`;
-    const rawNeedle = `"${key}":[`;
+    const escapedKey = `\\"${key}\\"`;
+    const rawKey = `"${key}"`;
+    const findArrayStartAfterKey = (content, afterKeyIdx) => {
+      let i = afterKeyIdx;
+      while (i < content.length && /\s/.test(content[i])) i++;
+      if (content[i] !== ":") return -1;
+      i++;
+      while (i < content.length && /\s/.test(content[i])) i++;
+      return content[i] === "[" ? i : -1;
+    };
     for (const s of document.querySelectorAll("script")) {
       const content = s.textContent || "";
       if (!content.includes(key)) continue;
       let searchFrom = 0;
       while (searchFrom < content.length) {
-        const escapedIdx = content.indexOf(escapedNeedle, searchFrom);
+        const escapedIdx = content.indexOf(escapedKey, searchFrom);
         if (escapedIdx < 0) break;
-        const start = escapedIdx + escapedNeedle.length - 1;
-        const slice = extractJsonArrayAt(content, start, true);
-        if (slice) {
-          try {
-            const decoded = JSON.parse('"' + slice + '"');
-            const parsed = JSON.parse(decoded);
-            if (Array.isArray(parsed) && parsed.length) return parsed;
-          } catch {}
+        const afterKey = escapedIdx + escapedKey.length;
+        const start = findArrayStartAfterKey(content, afterKey);
+        if (start >= 0) {
+          const slice = extractJsonArrayAt(content, start, true);
+          if (slice) {
+            try {
+              const decoded = JSON.parse('"' + slice + '"');
+              const parsed = JSON.parse(decoded);
+              if (Array.isArray(parsed) && parsed.length) return parsed;
+            } catch {}
+          }
         }
-        searchFrom = start + 1;
+        searchFrom = afterKey;
       }
       searchFrom = 0;
       while (searchFrom < content.length) {
-        const rawIdx = content.indexOf(rawNeedle, searchFrom);
+        const rawIdx = content.indexOf(rawKey, searchFrom);
         if (rawIdx < 0) break;
-        const start = rawIdx + rawNeedle.length - 1;
-        const slice = extractJsonArrayAt(content, start, false);
-        if (slice) {
-          try {
-            const parsed = JSON.parse(slice);
-            if (Array.isArray(parsed) && parsed.length) return parsed;
-          } catch {}
+        const afterKey = rawIdx + rawKey.length;
+        const start = findArrayStartAfterKey(content, afterKey);
+        if (start >= 0) {
+          const slice = extractJsonArrayAt(content, start, false);
+          if (slice) {
+            try {
+              const parsed = JSON.parse(slice);
+              if (Array.isArray(parsed) && parsed.length) return parsed;
+            } catch {}
+          }
         }
-        searchFrom = start + 1;
+        searchFrom = afterKey;
       }
     }
     return [];

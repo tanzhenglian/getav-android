@@ -12,6 +12,8 @@ import androidx.media3.exoplayer.source.MediaLoadData
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import io.github.tanzhenglian.getav.android.model.Film
 import io.github.tanzhenglian.getav.android.model.ListingPayload
+import io.github.tanzhenglian.getav.android.ui.components.FilmListingFilterState
+import io.github.tanzhenglian.getav.android.ui.components.ListingFilterContext
 import io.github.tanzhenglian.getav.android.web.CatalogState
 import io.github.tanzhenglian.getav.android.web.FilmSource
 import io.github.tanzhenglian.getav.android.web.HlsManifestParser
@@ -41,11 +43,14 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Test
 import java.io.File
 import java.io.IOException
@@ -1660,5 +1665,339 @@ class StarsApiClientAndCacheTest {
                 serverJob.cancel()
             }
         }
+    }
+
+    @Test
+    fun offlineDownloadRules_ignoresAverageBandwidthRegardlessOfAttributeOrder() {
+        val avgFirst = """
+            #EXTM3U
+            #EXT-X-STREAM-INF:AVERAGE-BANDWIDTH=1000000,BANDWIDTH=4000000,RESOLUTION=1280x720
+            a.m3u8
+            #EXT-X-STREAM-INF:BANDWIDTH=2000000,AVERAGE-BANDWIDTH=900000,RESOLUTION=1280x720
+            b.m3u8
+        """.trimIndent()
+        val bwFirst = """
+            #EXTM3U
+            #EXT-X-STREAM-INF:BANDWIDTH=4000000,AVERAGE-BANDWIDTH=1000000,RESOLUTION=1280x720
+            a.m3u8
+            #EXT-X-STREAM-INF:BANDWIDTH=2000000,AVERAGE-BANDWIDTH=900000,RESOLUTION=1280x720
+            b.m3u8
+        """.trimIndent()
+        val baseUrl = "https://example.org/path/index.m3u8"
+        val r1 = OfflineDownloadRules.parseSelectableVariants(avgFirst, null, baseUrl)
+        val r2 = OfflineDownloadRules.parseSelectableVariants(bwFirst, null, baseUrl)
+        assertEquals(1, r1.size)
+        assertEquals("https://example.org/path/a.m3u8", r1[0].url)
+        assertEquals(4_000_000, r1[0].bandwidth)
+        assertEquals(r1, r2)
+    }
+
+    @Test
+    fun offlineDownloadRules_rejectsUnresolvableSegmentAndFailsDownloadInsteadOfCompleting() = runBlocking {
+        val badSpacePlaylist = """
+            #EXTM3U
+            #EXTINF:5,
+            a b.ts
+            #EXTINF:5,
+            b.ts
+            #EXT-X-ENDLIST
+        """.trimIndent()
+        val badPercentPlaylist = """
+            #EXTM3U
+            #EXTINF:5,
+            seg.ts?sig=abc%zx
+            #EXTINF:5,
+            b.ts
+            #EXT-X-ENDLIST
+        """.trimIndent()
+        for (bad in listOf(badSpacePlaylist, badPercentPlaylist)) {
+            try {
+                OfflineDownloadRules.parseAndRewritePlaylist(bad, "https://cdn.example.org/hls/index.m3u8")
+                fail("Expected IOException for unresolvable segment URI")
+            } catch (_: IOException) {
+                // expected
+            }
+        }
+
+        val tmpDir = Files.createTempDirectory("getav-offline-bad-seg").toFile()
+        val film = Film(
+            url = "https://example.org/zh/v/bad-001",
+            title = "BAD-001 Bad Segment Test"
+        )
+        val manager = OfflineDownloadManager(
+            rootDir = tmpDir,
+            diskCache = null,
+            defaultUserAgentProvider = { "TestUA" },
+            cookieProvider = { null },
+            bytesFetcher = { url, _ ->
+                if (url.endsWith("index.m3u8")) {
+                    FetchedOfflineBytes(badSpacePlaylist.toByteArray(Charsets.UTF_8), url)
+                } else {
+                    FetchedOfflineBytes("ok".toByteArray(Charsets.UTF_8), url)
+                }
+            }
+        )
+        try {
+            val variant = OfflineQualityVariant(
+                url = "https://cdn.example.org/hls/index.m3u8",
+                label = "1080p",
+                shortLabel = "1080p",
+                height = 1080,
+                bandwidth = 5_500_000
+            )
+            val source = FilmSource(
+                url = variant.url,
+                page = film.url,
+                userAgent = "TestUA",
+                isHls = true
+            )
+            manager.startDownload(film = film, variant = variant, source = source, subtitle = null)
+            manager.awaitJobForTest(film.libraryKey)
+            val record = manager.recordFor(film)
+            assertNotNull(record)
+            assertEquals(OfflineDownloadStatus.FAILED, record?.status)
+            val movieDir = File(tmpDir, OfflineDownloadRules.folderNameFor(film.libraryKey))
+            assertFalse("index.m3u8 must not be written when playlist has unresolvable segment", File(movieDir, "index.m3u8").exists())
+        } finally {
+            tmpDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun videoDiskCache_distinguishesCrossSchemePortsWhileNormalizingDefaultPorts() {
+        assertEquals(
+            VideoDiskCache.cacheKey("https://example.org/a"),
+            VideoDiskCache.cacheKey("https://example.org:443/a")
+        )
+        assertEquals(
+            VideoDiskCache.cacheKey("http://example.org/a"),
+            VideoDiskCache.cacheKey("http://example.org:80/a")
+        )
+        assertNotEquals(
+            VideoDiskCache.cacheKey("https://example.org/a"),
+            VideoDiskCache.cacheKey("https://example.org:80/a")
+        )
+        assertNotEquals(
+            VideoDiskCache.cacheKey("http://example.org/a"),
+            VideoDiskCache.cacheKey("http://example.org:443/a")
+        )
+
+        val tmpDir = Files.createTempDirectory("getav-port-cache").toFile()
+        try {
+            val cache = VideoDiskCache(tmpDir)
+            val bytesA = "https-default-443".toByteArray(Charsets.UTF_8)
+            val bytesB = "https-explicit-80".toByteArray(Charsets.UTF_8)
+            cache.writeSegmentAsync("https://example.org/a", bytesA)
+            cache.writeSegmentAsync("https://example.org:80/a", bytesB)
+            cache.flushForTest()
+            assertArrayEquals(bytesA, cache.readSegment("https://example.org/a"))
+            assertArrayEquals(bytesA, cache.readSegment("https://example.org:443/a"))
+            assertArrayEquals(bytesB, cache.readSegment("https://example.org:80/a"))
+        } finally {
+            tmpDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun listingFilterState_preservesAndResetsRouteFilterRoundTrip() {
+        val baseUrl = "https://getav.ws/zh/latest?sort=uploadDate&page=1"
+        val ctx = ListingFilterContext.resolve(baseUrl)
+        assertNotNull(ctx)
+        val initial = FilmListingFilterState.parse(baseUrl, ctx!!)
+        assertEquals(0, initial.activeFilterCount(ctx))
+
+        val applied = initial.copy(soloOnly = true)
+        val filteredUrl = applied.applying(baseUrl, ctx)
+        assertTrue(filteredUrl.contains("solo=1"))
+        val restored = FilmListingFilterState.parse(filteredUrl, ctx)
+        assertEquals(1, restored.activeFilterCount(ctx))
+        assertTrue(restored.soloOnly)
+
+        val clearedUrl = restored.resetFilters().applying(baseUrl, ctx)
+        assertFalse(clearedUrl.contains("solo=1"))
+        assertEquals(0, FilmListingFilterState.parse(clearedUrl, ctx).activeFilterCount(ctx))
+    }
+
+    @Test
+    fun catalogAndFilmMediaJs_executeSubtitleParsingWithWhitespaceAndTrackRelativePaths() {
+        val catalogFile = listOf(
+            File("src/main/assets/Catalog.js"),
+            File("app/src/main/assets/Catalog.js")
+        ).first { it.isFile }
+        val filmMediaFile = listOf(
+            File("src/main/assets/FilmMedia.js"),
+            File("app/src/main/assets/FilmMedia.js")
+        ).first { it.isFile }
+
+        val nodeBin = listOf("/opt/homebrew/bin/node", "/usr/local/bin/node", "node").firstOrNull { candidate ->
+            runCatching {
+                val p = ProcessBuilder(candidate, "--version").start()
+                p.waitFor() == 0
+            }.getOrDefault(false)
+        } ?: throw AssertionError("Node.js is required to execute Catalog.js and FilmMedia.js regression assertions")
+
+        val script = """
+            const fs = require("fs");
+            const vm = require("vm");
+            const filmCode = fs.readFileSync(${Json.encodeToString(filmMediaFile.absolutePath)}, "utf8");
+            const catalogCode = fs.readFileSync(${Json.encodeToString(catalogFile.absolutePath)}, "utf8");
+
+            function runFilmMedia({ pageUrl, scripts, tracks }) {
+              const scriptEls = scripts.map(t => ({ textContent: t }));
+              const trackEls = tracks.map(t => ({
+                label: t.label || "",
+                srclang: t.srclang || "",
+                getAttribute(k) { return k === "src" ? t.src : k === "label" ? (t.label || "") : k === "srclang" ? (t.srclang || "") : ""; }
+              }));
+              const videoEl = {
+                clientWidth: 640, clientHeight: 360,
+                closest: () => null,
+                querySelectorAll: () => [],
+                getClientRects: () => [{width: 640, height: 360}]
+              };
+              const doc = {
+                baseURI: pageUrl,
+                addEventListener: () => {},
+                querySelector(sel) { return sel === "video" ? videoEl : null; },
+                querySelectorAll(sel) {
+                  if (sel === "script") return scriptEls;
+                  if (sel === "track[src]" || sel === "track") return trackEls;
+                  if (sel === "video") return [videoEl];
+                  return [];
+                }
+              };
+              const win = {
+                location: { href: pageUrl },
+                navigator: { userAgent: "TestUA" },
+                document: doc,
+                performance: { getEntriesByType: () => [] },
+                HTMLMediaElement: function(){},
+                HTMLVideoElement: function(){},
+                URL,
+                crypto: { randomUUID: () => "uuid" }
+              };
+              win.window = win;
+              win.top = win;
+              vm.runInNewContext(filmCode, win);
+              return win.missavFilm.inspect([], "active");
+            }
+
+            const baseSources = `"videoSources" : [ { "source": "tiktok", "type": "raw_1080p", "url": "https://static.worldstatic.com/cdn/v/1080/index.txt", "priority": 25 } ]`;
+
+            // 1. Whitespace, newlines, escaped RSC, and empty array in FilmMedia.js
+            const rCompact = runFilmMedia({
+              pageUrl: "https://example.org/movie/42",
+              scripts: [`{${'$'}{baseSources}, "subtitles":[{"filePath":"subs/zh.vtt","language":"zh","source":"refined"}]}`],
+              tracks: []
+            });
+            const rSpaced = runFilmMedia({
+              pageUrl: "https://example.org/movie/42",
+              scripts: [`{${'$'}{baseSources}, "subtitles" : \n  [ {"filePath":"subs/zh.vtt","language":"zh","source":"refined"} ]}`],
+              tracks: []
+            });
+            const rEscaped = runFilmMedia({
+              pageUrl: "https://example.org/movie/42",
+              scripts: [`self.__next_f.push([1, "{\\"videoSources\\" : [{\\"source\\":\\"tiktok\\",\\"type\\":\\"raw_1080p\\",\\"url\\":\\"https://static.worldstatic.com/cdn/v/1080/index.txt\\",\\"priority\\":25}], \\"subtitles\\" : [{\\"filePath\\":\\"subs/zh.vtt\\",\\"language\\":\\"zh\\",\\"source\\":\\"refined\\"}]}"]);`],
+              tracks: []
+            });
+            const rEmpty = runFilmMedia({
+              pageUrl: "https://example.org/movie/42",
+              scripts: [`{${'$'}{baseSources}, "subtitles": []}`],
+              tracks: []
+            });
+            if (JSON.stringify(rCompact.subtitles) !== JSON.stringify(rSpaced.subtitles)) throw new Error("spaced mismatch");
+            if (JSON.stringify(rCompact.subtitles) !== JSON.stringify(rEscaped.subtitles)) throw new Error("escaped mismatch");
+            if (rCompact.subtitles[0].url !== "https://example.org/subs/zh.vtt" || rCompact.subtitles[0].label !== "AI 精校中字") throw new Error("api root-relative failed");
+            if (rEmpty.subtitles.length !== 0) throw new Error("empty array should remain empty");
+
+            // 2. HTML <track> relative paths preserve page directory in FilmMedia.js
+            const rTracks = runFilmMedia({
+              pageUrl: "https://example.org/movie/42",
+              scripts: [`{${'$'}{baseSources}}`],
+              tracks: [
+                { src: "subs/zh.vtt", label: "Rel", srclang: "zh" },
+                { src: "./cur.vtt", label: "Dot", srclang: "zh" },
+                { src: "../shared/up.vtt", label: "Parent", srclang: "en" },
+                { src: "/root/abs.vtt", label: "Root", srclang: "ja" },
+                { src: "https://cdn.example.org/full.vtt?sig=1", label: "Full", srclang: "ko" }
+              ]
+            });
+            const trackUrls = rTracks.subtitles.map(s => s.url);
+            for (const expected of [
+              "https://example.org/movie/subs/zh.vtt",
+              "https://example.org/movie/cur.vtt",
+              "https://example.org/shared/up.vtt",
+              "https://example.org/root/abs.vtt",
+              "https://cdn.example.org/full.vtt?sig=1"
+            ]) {
+              if (!trackUrls.includes(expected)) throw new Error("Missing expected track URL: " + expected + " in " + JSON.stringify(trackUrls));
+            }
+
+            // 3. Catalog.js inert execution: spaced JSON + <track> with and without <base href>
+            function runCatalog({ pageUrl, baseTagHref, scripts, tracks }) {
+              const scriptEls = scripts.map(t => ({ textContent: t }));
+              const trackEls = tracks.map(t => ({
+                getAttribute(k) { return k === "src" ? t.src : k === "label" ? (t.label || "") : k === "srclang" ? (t.srclang || "") : ""; }
+              }));
+              const emptyNode = {
+                nodeType: 1, childNodes: [], textContent: "",
+                closest: () => null, matches: () => false, getAttribute: () => null,
+                querySelector: () => null, querySelectorAll: () => [],
+                lastElementChild: null
+              };
+              const doc = {
+                defaultView: null,
+                baseURI: pageUrl,
+                title: "TEST-001",
+                body: emptyNode,
+                querySelector(sel) {
+                  if (sel === "base[href]") return baseTagHref ? { getAttribute: () => baseTagHref } : null;
+                  if (sel.includes("main")) return emptyNode;
+                  return null;
+                },
+                querySelectorAll(sel) {
+                  if (sel === "script") return scriptEls;
+                  if (sel === "track[src]") return trackEls;
+                  return [];
+                }
+              };
+              const fn = vm.runInNewContext(catalogCode, { URL, location: { href: pageUrl } });
+              return JSON.parse(fn("detail", doc, pageUrl, ["example.org"]));
+            }
+
+            const c1 = runCatalog({
+              pageUrl: "https://example.org/movie/42",
+              baseTagHref: null,
+              scripts: [`{${'$'}{baseSources}, "subtitles" : [ {"filePath":"subs/api.vtt","language":"zh"} ]}`],
+              tracks: [{ src: "subs/track.vtt", label: "Track", srclang: "zh" }, { src: "./local.vtt", label: "Dot", srclang: "en" }]
+            });
+            const c1Urls = c1.detail.media.subtitles.map(s => s.url);
+            for (const expected of [
+              "https://example.org/subs/api.vtt",
+              "https://example.org/movie/subs/track.vtt",
+              "https://example.org/movie/local.vtt"
+            ]) {
+              if (!c1Urls.includes(expected)) throw new Error("Catalog.js missing URL: " + expected + " in " + JSON.stringify(c1Urls));
+            }
+
+            const c2 = runCatalog({
+              pageUrl: "https://example.org/movie/42",
+              baseTagHref: "/cdn/v2/",
+              scripts: [`{${'$'}{baseSources}}`],
+              tracks: [{ src: "subs/base.vtt", label: "Base", srclang: "zh" }]
+            });
+            if (c2.detail.media.subtitles[0].url !== "https://example.org/cdn/v2/subs/base.vtt") {
+              throw new Error("Catalog.js <base href> failed: " + JSON.stringify(c2.detail.media.subtitles));
+            }
+            console.log("JS_REGRESSION_OK");
+        """.trimIndent()
+
+        val proc = ProcessBuilder(nodeBin, "-e", script)
+            .redirectErrorStream(true)
+            .start()
+        val output = proc.inputStream.bufferedReader().readText()
+        val code = proc.waitFor()
+        assertEquals("JS execution failed:\n$output", 0, code)
+        assertTrue("Expected JS_REGRESSION_OK in:\n$output", output.contains("JS_REGRESSION_OK"))
     }
 }

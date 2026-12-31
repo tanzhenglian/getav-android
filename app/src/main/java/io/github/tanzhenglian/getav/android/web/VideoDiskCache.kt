@@ -211,7 +211,8 @@ internal class VideoDiskCache internal constructor(
             val uri = runCatching { URI(rawUrl) }.getOrNull() ?: return rawUrl
             val scheme = uri.scheme?.lowercase(Locale.ROOT) ?: return rawUrl
             val host = uri.host?.lowercase(Locale.ROOT) ?: return rawUrl
-            val portPart = if (uri.port > 0 && uri.port != 443 && uri.port != 80) ":${uri.port}" else ""
+            val isDefaultPort = (scheme == "http" && uri.port == 80) || (scheme == "https" && uri.port == 443)
+            val portPart = if (uri.port > 0 && !isDefaultPort) ":${uri.port}" else ""
             val path = uri.rawPath.orEmpty()
             val query = uri.rawQuery
             if (query.isNullOrEmpty()) {

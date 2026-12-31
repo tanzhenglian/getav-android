@@ -5,6 +5,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.Favorite
@@ -49,6 +50,7 @@ import io.github.tanzhenglian.getav.android.data.Site
 import io.github.tanzhenglian.getav.android.model.CatalogLink
 import io.github.tanzhenglian.getav.android.model.CatalogPage
 import io.github.tanzhenglian.getav.android.model.Film
+import io.github.tanzhenglian.getav.android.ui.components.FilmListingFilterState
 import io.github.tanzhenglian.getav.android.ui.components.WebViewContainer
 import io.github.tanzhenglian.getav.android.ui.theme.Ink
 import io.github.tanzhenglian.getav.android.ui.theme.InkSurface
@@ -69,10 +71,23 @@ private enum class AppTab(
 
 private sealed class AppRoute {
     data class Detail(val film: Film) : AppRoute()
-    data class Collection(val link: CatalogLink) : AppRoute()
+    data class Collection(
+        val link: CatalogLink,
+        val routeId: Long = nextCollectionRouteId(),
+        val appliedFilter: FilmListingFilterState? = null
+    ) : AppRoute()
     data class Directory(val link: CatalogLink, val page: CatalogPage) : AppRoute()
     data object DomainSettings : AppRoute()
     data object OfflineDownloads : AppRoute()
+
+    companion object {
+        private var nextRouteSeq = 0L
+
+        private fun nextCollectionRouteId(): Long {
+            nextRouteSeq += 1L
+            return nextRouteSeq
+        }
+    }
 }
 
 @Composable
@@ -99,6 +114,7 @@ fun GetAVAppRoot(
     val favoritesStack = remember { mutableStateListOf<AppRoute>() }
     val mineStack = remember { mutableStateListOf<AppRoute>() }
     val searchStack = remember { mutableStateListOf<AppRoute>() }
+    val discoverListState = rememberLazyListState()
 
     fun stackFor(tab: AppTab) = when (tab) {
         AppTab.HOME -> homeStack
@@ -121,6 +137,16 @@ fun GetAVAppRoot(
     fun push(route: AppRoute) {
         activePreviewId = null
         currentStack.add(route)
+    }
+
+    fun updateCollectionFilter(routeId: Long, filter: FilmListingFilterState?) {
+        val idx = currentStack.indexOfLast { it is AppRoute.Collection && it.routeId == routeId }
+        if (idx >= 0) {
+            val existing = currentStack[idx] as AppRoute.Collection
+            if (existing.appliedFilter != filter) {
+                currentStack[idx] = existing.copy(appliedFilter = filter)
+            }
+        }
     }
 
     fun pop() {
@@ -285,10 +311,12 @@ fun GetAVAppRoot(
                     }
                 }
                 is AppRoute.Collection -> {
-                    key(route.link.id) {
+                    key(route.routeId) {
                         RemoteListingScreen(
                             link = route.link,
                             library = library,
+                            initialAppliedFilter = route.appliedFilter,
+                            onAppliedFilterChanged = { updateCollectionFilter(route.routeId, it) },
                             activePreviewId = activePreviewId,
                             onTogglePreview = { activePreviewId = it },
                             onBack = ::pop,
@@ -338,6 +366,7 @@ fun GetAVAppRoot(
                         )
                         AppTab.DISCOVER -> DiscoverScreen(
                             catalog = homeCatalog,
+                            listState = discoverListState,
                             onOpenCollection = { push(AppRoute.Collection(it)) },
                             onOpenDirectory = { link, page -> push(AppRoute.Directory(link, page)) },
                             onOpenVerification = {

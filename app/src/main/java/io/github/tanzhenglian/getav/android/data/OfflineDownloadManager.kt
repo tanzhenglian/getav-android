@@ -137,9 +137,9 @@ sealed class HistorySsrMediaResult {
  */
 object OfflineDownloadRules {
     private val uriAttrRegex = Regex("""(?<![A-Z0-9-])URI="([^"]+)"""")
-    private val resolutionRegex = Regex("""RESOLUTION=(\d+)x(\d+)""", RegexOption.IGNORE_CASE)
-    private val bandwidthRegex = Regex("""BANDWIDTH=(\d+)""", RegexOption.IGNORE_CASE)
-    private val nameRegex = Regex("""NAME="([^"]+)"""", RegexOption.IGNORE_CASE)
+    private val resolutionRegex = Regex("""(?<![A-Z0-9-])RESOLUTION=(\d+)x(\d+)""", RegexOption.IGNORE_CASE)
+    private val bandwidthRegex = Regex("""(?<![A-Z0-9-])BANDWIDTH=(\d+)""", RegexOption.IGNORE_CASE)
+    private val nameRegex = Regex("""(?<![A-Z0-9-])NAME="([^"]+)"""", RegexOption.IGNORE_CASE)
 
     fun formatLabel(height: Int, bandwidth: Int, rawName: String? = null): Pair<String, String> {
         val cleanName = rawName?.trim().orEmpty()
@@ -250,11 +250,10 @@ object OfflineDownloadRules {
                 }
                 else -> {
                     val resolved = resolveHttpUrl(line, baseUri)
-                    if (resolved != null) {
-                        val idx = segmentUrls.size
-                        segmentUrls.add(resolved)
-                        outputLines.add("seg-$idx.ts")
-                    }
+                        ?: throw IOException("播放列表包含无法解析的分片地址：$line")
+                    val idx = segmentUrls.size
+                    segmentUrls.add(resolved)
+                    outputLines.add("seg-$idx.ts")
                 }
             }
         }
