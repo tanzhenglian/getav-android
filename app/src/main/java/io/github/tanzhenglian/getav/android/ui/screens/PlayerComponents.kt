@@ -38,7 +38,6 @@ import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.PlayCircleOutline
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material.icons.filled.Replay10
@@ -244,99 +243,6 @@ fun InlinePlayerStage(
         modifier = modifier
             .background(Color.Black)
     ) {
-        if (mode == PlaybackMode.WebPlayer) {
-            var customFullscreenView by remember { mutableStateOf<android.view.View?>(null) }
-            var customViewCallback by remember { mutableStateOf<android.webkit.WebChromeClient.CustomViewCallback?>(null) }
-
-            DisposableEffect(session) {
-                session.onShowCustomView = { view, cb ->
-                    customFullscreenView = view
-                    customViewCallback = cb
-                    if (!isFullscreen) onToggleFullscreen()
-                }
-                session.onHideCustomView = {
-                    customFullscreenView = null
-                    customViewCallback?.onCustomViewHidden()
-                    customViewCallback = null
-                    if (isFullscreen) onToggleFullscreen()
-                }
-                onDispose {
-                    session.onShowCustomView = null
-                    session.onHideCustomView = null
-                    customViewCallback?.onCustomViewHidden()
-                }
-            }
-
-            if (customFullscreenView != null) {
-                AndroidView(
-                    factory = { ctx ->
-                        android.widget.FrameLayout(ctx).apply {
-                            (customFullscreenView?.parent as? ViewGroup)?.removeView(customFullscreenView)
-                            addView(
-                                customFullscreenView,
-                                ViewGroup.LayoutParams(
-                                    ViewGroup.LayoutParams.MATCH_PARENT,
-                                    ViewGroup.LayoutParams.MATCH_PARENT
-                                )
-                            )
-                        }
-                    },
-                    modifier = Modifier.fillMaxSize()
-                )
-            } else {
-                WebViewContainer(
-                    webView = session.webView,
-                    modifier = Modifier.fillMaxSize()
-                )
-            }
-
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .align(Alignment.TopCenter)
-                    .padding(horizontal = 10.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                IconButton(
-                    onClick = if (isFullscreen) onToggleFullscreen else onBack,
-                    modifier = Modifier
-                        .size(34.dp)
-                        .clip(CircleShape)
-                        .background(Color.Black.copy(alpha = 0.52f))
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                        contentDescription = "返回",
-                        tint = Color.White
-                    )
-                }
-                Spacer(modifier = Modifier.weight(1f))
-                Row(
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .background(Color.Black.copy(alpha = 0.56f))
-                        .clickable { session.switchToNativePlayer() }
-                        .padding(horizontal = 10.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.PlayCircleOutline,
-                        contentDescription = null,
-                        tint = Rose,
-                        modifier = Modifier.size(14.dp)
-                    )
-                    Text(
-                        text = "切回原生",
-                        color = Color.White,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                }
-            }
-            return@Box
-        }
-
         if (mode == PlaybackMode.Loading && hasWebView) {
             WebViewContainer(
                 webView = session.webView,
@@ -514,13 +420,6 @@ fun InlinePlayerStage(
                             ) {
                                 Text("前往站点确认")
                             }
-                        } else {
-                            Button(
-                                onClick = { session.switchToWebPlayer() },
-                                colors = ButtonDefaults.buttonColors(containerColor = Rose, contentColor = Color(0xFF2A0014))
-                            ) {
-                                Text("切换网页播放")
-                            }
                         }
                         OutlinedButton(onClick = { session.reloadFilm() }) {
                             Text("重新载入", color = Color.White)
@@ -552,7 +451,6 @@ fun InlinePlayerStage(
                     }
                 }
             }
-            PlaybackMode.WebPlayer -> Unit
         }
 
         // 控栏浮层

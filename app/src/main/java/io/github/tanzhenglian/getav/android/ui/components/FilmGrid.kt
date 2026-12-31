@@ -355,7 +355,7 @@ private fun FilmExcerptPlayer(film: Film, modifier: Modifier = Modifier) {
                     modifier = Modifier.fillMaxSize()
                 )
             }
-            PlaybackMode.Loading, PlaybackMode.WebPlayer -> {
+            PlaybackMode.Loading -> {
                 CircularProgressIndicator(
                     color = Color.White,
                     strokeWidth = 2.dp,

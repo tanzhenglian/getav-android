@@ -880,7 +880,15 @@
         }
       }
       try {
-        const allScripts = [...d.querySelectorAll("script")].map(s => s.textContent || "").join("\n");
+        for (const t of d.querySelectorAll("track[src]")) {
+          addSub(t.getAttribute("src"), t.getAttribute("label") || "", t.getAttribute("srclang") || "");
+        }
+        const allScripts = [...d.querySelectorAll("script")]
+          .map(s => s.textContent || "")
+          .join("\n")
+          .replace(/\\\//g, "/")
+          .replace(/\\u0026/gi, "&")
+          .replace(/\\u002f/gi, "/");
         const vttMatches = allScripts.match(/https?:\/\/[^"'\\\s]+\.vtt(?:\?[^"'\\\s]*)?/gi) || [];
         for (const raw of vttMatches) addSub(raw, "", "");
       } catch {}
