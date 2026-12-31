@@ -310,7 +310,8 @@ private data class InspectResult(
     val policy: String? = null,
     val cors: Boolean? = null,
     val playlists: List<String>? = null,
-    val subtitles: List<SubtitleTrack>? = null
+    val subtitles: List<SubtitleTrack>? = null,
+    val subDiag: String? = null
 )
 
 @OptIn(UnstableApi::class)
@@ -655,6 +656,9 @@ class MediaPlaybackSession(
             "GetAV",
             "MediaPlayback started via SSR direct source: isHls=${resolved.isHls} master=${resolved.masterPlaylist != null} subs=${resolved.subtitles.size}"
         )
+        if (resolved.subtitles.isEmpty() && !media.subDiag.isNullOrBlank()) {
+            Log.i("GetAV", "SUB_EMPTY_SSR ${media.subDiag}")
+        }
         attachMediaSource(resolved)
     }
 
@@ -981,6 +985,10 @@ class MediaPlaybackSession(
         val isHls = hasSyntheticMaster ||
             result.playlists?.contains(url) == true ||
             isHlsPlaylistUrl(url)
+        val subtitles = result.subtitles.orEmpty()
+        if (subtitles.isEmpty() && !result.subDiag.isNullOrBlank()) {
+            Log.i("GetAV", "SUB_EMPTY_WV ${result.subDiag}")
+        }
         return FilmSource(
             url = url,
             page = page,
@@ -989,7 +997,7 @@ class MediaPlaybackSession(
             cors = result.cors ?: false,
             isHls = isHls,
             masterPlaylist = if (hasSyntheticMaster) result.masterPlaylist else null,
-            subtitles = result.subtitles.orEmpty()
+            subtitles = subtitles
         )
     }
 

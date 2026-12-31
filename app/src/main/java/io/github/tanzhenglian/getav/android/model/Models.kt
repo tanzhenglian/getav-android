@@ -140,7 +140,8 @@ data class ResolvedFilmMedia(
     val url: String,
     val masterPlaylist: String? = null,
     val isHls: Boolean = true,
-    val subtitles: List<ResolvedSubtitleTrack> = emptyList()
+    val subtitles: List<ResolvedSubtitleTrack> = emptyList(),
+    val subDiag: String? = null
 )
 
 @Serializable
