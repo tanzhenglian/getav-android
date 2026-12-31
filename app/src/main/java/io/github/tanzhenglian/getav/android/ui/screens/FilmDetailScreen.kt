@@ -209,12 +209,17 @@ fun FilmDetailScreen(
             SubtitleTrack(url = it.url, label = it.label, lang = it.lang)
         }
         when {
-            ctx != null -> offlineDownloads.startDownload(
-                film = latestFilm,
-                variant = variant,
-                source = ctx.first,
-                subtitle = ctx.second ?: fallbackSubtitle
-            )
+            ctx != null -> {
+                val chosenSub = ctx.second ?: fallbackSubtitle
+                val preloadedSubBytes = chosenSub?.url?.let { playback.cachedSubtitleBytes(it) }
+                offlineDownloads.startDownload(
+                    film = latestFilm,
+                    variant = variant,
+                    source = ctx.first,
+                    subtitle = chosenSub,
+                    preloadedSubtitleBytes = preloadedSubBytes
+                )
+            }
             ssr != null -> offlineDownloads.startDownload(
                 film = latestFilm,
                 variant = variant,

@@ -2045,6 +2045,39 @@ class StarsApiClientAndCacheTest {
             if (runCatalogOffline("Some Error", "Error", true).detail !== null) {
               throw new Error("#main-frame-error page was wrongly recognized as detail");
             }
+
+            // 5. Same-site /api/subtitle-proxy structured subtitles (1 & 32 entries), priority, and sanitized subDiag
+            const proxy32 = [];
+            for (let i = 0; i < 30; i++) {
+              proxy32.push({ filePath: `/api/subtitle-proxy?lang=en&seq=${'$'}{i}&sig=tok${'$'}{i}`, language: "en", source: "auto" });
+            }
+            proxy32.push({ filePath: "/api/subtitle-proxy?lang=zh-tw&seq=30&sig=tw", language: "zh-TW", source: "refined" });
+            proxy32.push({ filePath: "/api/subtitle-proxy?lang=zh&seq=31&sig=zh", language: "zh", source: "refined" });
+            const cProxy = runCatalog({
+              pageUrl: "https://example.org/zh/videos/silkc-248",
+              baseTagHref: null,
+              scripts: [`{${'$'}{baseSources}, "subtitles": ${'$'}{JSON.stringify(proxy32)}}`],
+              tracks: []
+            });
+            const cProxySubs = cProxy.detail.media.subtitles;
+            if (cProxySubs.length !== 8) throw new Error("Expected 8 proxy subtitles from 32 entries, got " + cProxySubs.length);
+            if (cProxySubs[0].url !== "https://example.org/api/subtitle-proxy?lang=zh&seq=31&sig=zh") {
+              throw new Error("Expected refined zh proxy first, got " + JSON.stringify(cProxySubs[0]));
+            }
+            if (cProxySubs[0].label !== "AI 精校中字") throw new Error("Expected AI 精校中字 label, got " + cProxySubs[0].label);
+            if (cProxySubs[1].label !== "AI 精校繁中") throw new Error("Expected AI 精校繁中 second, got " + cProxySubs[1].label);
+
+            // Reject non-proxy extensionless and cross-origin proxy, and ensure subDiag strips query params
+            const cRejected = runCatalog({
+              pageUrl: "https://example.org/zh/videos/silkc-248",
+              baseTagHref: null,
+              scripts: [`{${'$'}{baseSources}, "subtitles": [{"filePath":"/api/other?secret=LEAK_ME"},{"filePath":"https://evil.invalid/api/subtitle-proxy?secret=LEAK_ME"}]}`],
+              tracks: []
+            });
+            if (cRejected.detail.media.subtitles.length !== 0) throw new Error("Non-proxy/cross-origin proxy must be rejected");
+            if ((cRejected.detail.media.subDiag || "").includes("LEAK_ME")) {
+              throw new Error("subDiag must not leak query parameters: " + cRejected.detail.media.subDiag);
+            }
             console.log("JS_REGRESSION_OK");
         """.trimIndent()
 
@@ -2196,6 +2229,135 @@ class StarsApiClientAndCacheTest {
             assertEquals(2, segAFetchCount.get())
         } finally {
             resumeDir.deleteRecursively()
+        }
+    }
+
+    @OptIn(UnstableApi::class)
+    @Test
+    fun subtitleProxyValidationPreloadedReuseAndHtmlRejectionWorkEndToEnd() = runBlocking {
+        // WebVTT 合法性校验（含 UTF-8 BOM）与错误页/JSON 拦截
+        val validVtt = "WEBVTT\n\n00:00:30.000 --> 00:00:32.000\n精校中文字幕\n".toByteArray(Charsets.UTF_8)
+        val bomVtt = byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte()) + validVtt
+        assertTrue(OfflineDownloadRules.isValidWebVtt(validVtt))
+        assertTrue(OfflineDownloadRules.isValidWebVtt(bomVtt))
+        assertFalse(OfflineDownloadRules.isValidWebVtt("<!DOCTYPE html><html>You are offline</html>".toByteArray()))
+        assertFalse(OfflineDownloadRules.isValidWebVtt("{\"error\":\"denied\"}".toByteArray()))
+        assertFalse(OfflineDownloadRules.isValidWebVtt("WEBVTTX\n".toByteArray()))
+        assertFalse(OfflineDownloadRules.isValidWebVtt(ByteArray(0)))
+
+        // 主站代理字幕路径判断：只放行同源 /api/subtitle-proxy，其余主站路径保持拦截
+        assertTrue(OfflineDownloadRules.isAllowedMainSiteSubtitleProxy("https://getav.live/api/subtitle-proxy?id=1"))
+        assertFalse(OfflineDownloadRules.isAllowedMainSiteSubtitleProxy("https://getav.live/zh/videos/silkc-248"))
+        assertFalse(OfflineDownloadRules.isAllowedMainSiteSubtitleProxy("https://cdn.example.org/api/subtitle-proxy?id=1"))
+
+        val tmpDir = Files.createTempDirectory("getav-proxy-sub-test").toFile()
+        val playlist = "#EXTM3U\n#EXTINF:6,\na.ts\n#EXT-X-ENDLIST\n".toByteArray(Charsets.UTF_8)
+        val segBytes = "video-seg-bytes".toByteArray(Charsets.UTF_8)
+        val proxySubUrl = "https://getav.live/api/subtitle-proxy?id=248&sig=abc"
+        try {
+            // 1) 在线预加载 VTT 字节直接复用：零额外字幕请求即落盘 subtitle.vtt
+            val subFetchCount = AtomicInteger(0)
+            val film1 = Film(url = "https://getav.live/zh/videos/silkc-248", title = "SILKC-248")
+            val manager1 = OfflineDownloadManager(
+                rootDir = File(tmpDir, "case1"),
+                diskCache = null,
+                defaultUserAgentProvider = { "TestUA" },
+                cookieProvider = { null },
+                bytesFetcher = { url, _ ->
+                    if (url.endsWith(".m3u8")) FetchedOfflineBytes(playlist, url) else FetchedOfflineBytes(segBytes, url)
+                },
+                subtitleFetcher = { url, _ ->
+                    subFetchCount.incrementAndGet()
+                    FetchedOfflineBytes(validVtt, url)
+                }
+            )
+            val variant = OfflineQualityVariant("https://cdn.example.org/p.m3u8", "480p", "480p", 480, 1_100_000)
+            manager1.startDownload(
+                film = film1,
+                variant = variant,
+                source = FilmSource(variant.url, film1.url, "UA", isHls = true),
+                subtitle = SubtitleTrack(url = proxySubUrl, label = "AI 精校中字", lang = "zh"),
+                preloadedSubtitleBytes = validVtt
+            )
+            manager1.awaitJobForTest(film1.libraryKey)
+            val rec1 = manager1.completedRecord(film1.libraryKey)
+            assertNotNull(rec1)
+            assertTrue("Expected hasSubtitle=true from preloaded VTT", rec1!!.hasSubtitle)
+            assertEquals("Preloaded VTT must avoid extra subtitle fetch", 0, subFetchCount.get())
+            assertArrayEquals(validVtt, manager1.localSubtitleFile(rec1)!!.readBytes())
+
+            // 2) 字幕返回 HTML 错误页时不得落盘 subtitle.vtt，且不阻断视频完成
+            val film2 = Film(url = "https://getav.live/zh/videos/silkc-249", title = "SILKC-249")
+            val manager2 = OfflineDownloadManager(
+                rootDir = File(tmpDir, "case2"),
+                diskCache = null,
+                defaultUserAgentProvider = { "TestUA" },
+                cookieProvider = { null },
+                bytesFetcher = { url, _ ->
+                    if (url.endsWith(".m3u8")) FetchedOfflineBytes(playlist, url) else FetchedOfflineBytes(segBytes, url)
+                },
+                subtitleFetcher = { url, _ ->
+                    FetchedOfflineBytes("<html><body>403 Forbidden</body></html>".toByteArray(), url)
+                }
+            )
+            manager2.startDownload(
+                film = film2,
+                variant = variant,
+                source = FilmSource(variant.url, film2.url, "UA", isHls = true),
+                subtitle = SubtitleTrack(url = proxySubUrl, label = "AI 精校中字", lang = "zh")
+            )
+            manager2.awaitJobForTest(film2.libraryKey)
+            val rec2 = manager2.completedRecord(film2.libraryKey)
+            assertNotNull(rec2)
+            assertFalse("HTML response must not set hasSubtitle=true", rec2!!.hasSubtitle)
+            assertNull(manager2.localSubtitleFile(rec2))
+
+            // 3) MultiChannelMediaLoader 在线读取合法字幕后自动缓存供离线复用
+            val server = ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))
+            val subHttpUrl = "http://127.0.0.1:${server.localPort}/api/subtitle-proxy?id=248"
+            val serverJob = launch(Dispatchers.IO) {
+                runCatching {
+                    server.accept().use { sock ->
+                        val reader = BufferedReader(InputStreamReader(sock.getInputStream()))
+                        while (true) {
+                            val line = reader.readLine() ?: break
+                            if (line.isEmpty()) break
+                        }
+                        val out = sock.getOutputStream()
+                        val hdr = "HTTP/1.1 200 OK\r\nContent-Type: text/vtt\r\nContent-Length: ${validVtt.size}\r\nConnection: close\r\n\r\n"
+                        out.write(hdr.toByteArray(Charsets.US_ASCII))
+                        out.write(validVtt)
+                        out.flush()
+                    }
+                }
+            }
+            val loader = MultiChannelMediaLoader(
+                filmSource = FilmSource(
+                    url = "http://127.0.0.1:${server.localPort}/index.m3u8",
+                    page = "https://getav.live/zh/videos/silkc-248",
+                    userAgent = "TestUA",
+                    isHls = true,
+                    subtitles = listOf(SubtitleTrack(url = subHttpUrl, label = "AI 精校中字", lang = "zh"))
+                ),
+                syntheticMasterUrl = "https://getav-master.invalid/master.m3u8",
+                enablePrefetch = false,
+                diskCache = null,
+                cookieProvider = { null }
+            )
+            try {
+                val ds = loader.createTestDataSource()
+                ds.openUrlForTest(subHttpUrl)
+                val buf = ByteArray(256)
+                while (ds.read(buf, 0, buf.size) != C.RESULT_END_OF_INPUT) {}
+                ds.close()
+                assertArrayEquals(validVtt, loader.cachedSubtitleBytes(subHttpUrl))
+            } finally {
+                loader.release()
+                runCatching { server.close() }
+                serverJob.cancel()
+            }
+        } finally {
+            tmpDir.deleteRecursively()
         }
     }
 }

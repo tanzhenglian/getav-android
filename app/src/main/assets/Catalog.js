@@ -898,9 +898,19 @@
         if (!rootRelative || /^https?:\/\//i.test(cleaned) || cleaned.startsWith("/")) return cleaned;
         return "/" + cleaned;
       };
-      const addSub = (rawUrl, label, lang, rootRelative = true, resolveBase = null) => {
+      const addSub = (rawUrl, label, lang, rootRelative = true, resolveBase = null, allowProxy = false) => {
         const u = cleanMediaHref(normalizeSubUrl(rawUrl, rootRelative), resolveBase);
-        if (!u || !/\.vtt(?:\?|$)/i.test(u)) return;
+        if (!u) return;
+        const isVtt = /\.vtt(?:\?|$)/i.test(u);
+        const isSameSiteProxy = allowProxy && (() => {
+          try {
+            const parsed = new URL(u);
+            return onSite(parsed) && /^\/api\/subtitle-proxy(?:\/|$)/i.test(parsed.pathname);
+          } catch {
+            return false;
+          }
+        })();
+        if (!isVtt && !isSameSiteProxy) return;
         const lower = u.toLowerCase();
         const detectedLang = lang || (/\/zh[-_]?tw\.vtt/.test(lower) ? "zh-Hant" : /\/zh\.vtt/.test(lower) ? "zh" : "und");
         const detectedLabel = /\/refined\/zh\.vtt/.test(lower)
@@ -917,9 +927,14 @@
         if (!s || typeof s !== "object") continue;
         const candidate = s.filePath || s.path || s.url || s.src || "";
         if (candidate) {
-          const lang = String(s.language || s.lang || "");
-          const lbl = s.source === "refined" && /^zh/i.test(lang) ? "AI 精校中字" : String(s.label || "");
-          addSub(candidate, lbl, lang, true, null);
+          const lang = String(s.language || s.lang || "").trim();
+          const isRefined = String(s.source || "").toLowerCase() === "refined";
+          const lbl = isRefined && /^zh[-_]?tw|^zh[-_]?hant/i.test(lang)
+            ? "AI 精校繁中"
+            : isRefined && /^zh/i.test(lang)
+              ? "AI 精校中字"
+              : String(s.label || "");
+          addSub(candidate, lbl, lang, true, null, true);
         }
       }
       try {
@@ -943,15 +958,23 @@
       const subPriority = track => {
         const u = (track.url || "").toLowerCase();
         const lang = (track.lang || "").toLowerCase();
-        if (/\/refined\/zh\.vtt(?:\?|$)/.test(u)) return 100;
-        if (/\/refined\/zh[-_]?tw\.vtt(?:\?|$)/.test(u)) return 90;
-        if (/\/refined\/[^/]+\.vtt(?:\?|$)/.test(u)) return 80;
+        const label = (track.label || "").toLowerCase();
+        if (/\/refined\/zh\.vtt(?:\?|$)/.test(u) || label.includes("精校中字")) return 100;
+        if (/\/refined\/zh[-_]?tw\.vtt(?:\?|$)/.test(u) || label.includes("精校繁中")) return 90;
+        if (/\/refined\/[^/]+\.vtt(?:\?|$)/.test(u) || label.includes("精校")) return 80;
         if (/\/zh\.vtt(?:\?|$)/.test(u) || lang === "zh" || lang === "zh-cn" || lang === "zh-hans") return 60;
         if (/\/zh[-_]?tw\.vtt(?:\?|$)/.test(u) || lang === "zh-hant" || lang === "zh-tw") return 50;
         return 10;
       };
       const subtitles = [...subByUrl.values()].sort((a, b) => subPriority(b) - subPriority(a)).slice(0, 8);
-      const subDiag = subtitles.length ? "" : `arr=${rawSubEntries.length} sample=${JSON.stringify(rawSubEntries[0] || null).slice(0, 120)}`;
+      const subDiag = subtitles.length ? "" : (() => {
+        const first = rawSubEntries[0];
+        const rawPath = first && typeof first === "object"
+          ? String(first.filePath || first.path || first.url || first.src || "")
+          : "";
+        const pathKind = !rawPath ? "none" : rawPath.split("?")[0].slice(0, 48);
+        return `arr=${rawSubEntries.length} path=${pathKind}`;
+      })();
       const isHls = !!masterPlaylist || /(?:\.m3u8|\/index\.txt)(?:\?|$)/i.test(highest.url);
       return {url: highest.url, masterPlaylist, isHls, subtitles, subDiag};
     }

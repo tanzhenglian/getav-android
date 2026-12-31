@@ -59,9 +59,10 @@
   function subtitlePriority(track) {
     const u = (track.url || "").toLowerCase();
     const lang = (track.lang || "").toLowerCase();
-    if (/\/refined\/zh\.vtt(?:\?|$)/.test(u)) return 100;
-    if (/\/refined\/zh[-_]?tw\.vtt(?:\?|$)/.test(u)) return 90;
-    if (/\/refined\/[^/]+\.vtt(?:\?|$)/.test(u)) return 80;
+    const label = (track.label || "").toLowerCase();
+    if (/\/refined\/zh\.vtt(?:\?|$)/.test(u) || label.includes("精校中字")) return 100;
+    if (/\/refined\/zh[-_]?tw\.vtt(?:\?|$)/.test(u) || label.includes("精校繁中")) return 90;
+    if (/\/refined\/[^/]+\.vtt(?:\?|$)/.test(u) || label.includes("精校")) return 80;
     if (/\/zh\.vtt(?:\?|$)/.test(u) || lang === "zh" || lang === "zh-cn" || lang === "zh-hans") return 60;
     if (/\/zh[-_]?tw\.vtt(?:\?|$)/.test(u) || lang === "zh-hant" || lang === "zh-tw") return 50;
     return 10;
@@ -97,8 +98,13 @@
         if (!s || typeof s !== "object") continue;
         const candidate = s.filePath || s.path || s.url || s.src || "";
         if (candidate) {
-          const lang = String(s.language || s.lang || "");
-          const lbl = s.source === "refined" && /^zh/i.test(lang) ? "AI 精校中字" : String(s.label || "");
+          const lang = String(s.language || s.lang || "").trim();
+          const isRefined = String(s.source || "").toLowerCase() === "refined";
+          const lbl = isRefined && /^zh[-_]?tw|^zh[-_]?hant/i.test(lang)
+            ? "AI 精校繁中"
+            : isRefined && /^zh/i.test(lang)
+              ? "AI 精校中字"
+              : String(s.label || "");
           addTrack(candidate, lbl, lang, true);
         }
       }
@@ -142,8 +148,12 @@
       const arr = parseScriptJsonArray("subtitles");
       const tracks = document.querySelectorAll("track").length;
       const fSubs = Array.isArray(f?.subtitles) ? f.subtitles : [];
-      const sample = fSubs[0] || arr[0] || null;
-      return `fiber=${fSubs.length} arr=${arr.length} track=${tracks} sample=${JSON.stringify(sample).slice(0, 120)}`;
+      const first = fSubs[0] || arr[0] || null;
+      const rawPath = first && typeof first === "object"
+        ? String(first.filePath || first.path || first.url || first.src || "")
+        : "";
+      const pathKind = !rawPath ? "none" : rawPath.split("?")[0].slice(0, 48);
+      return `fiber=${fSubs.length} arr=${arr.length} track=${tracks} path=${pathKind}`;
     } catch {
       return "";
     }

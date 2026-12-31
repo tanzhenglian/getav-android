@@ -316,6 +316,31 @@ object OfflineDownloadRules {
         }
     }
 
+    internal fun isValidWebVtt(bytes: ByteArray): Boolean {
+        if (bytes.isEmpty()) return false
+        var offset = 0
+        if (bytes.size >= 3 &&
+            bytes[0] == 0xEF.toByte() &&
+            bytes[1] == 0xBB.toByte() &&
+            bytes[2] == 0xBF.toByte()
+        ) {
+            offset = 3
+        }
+        val probeLen = min(bytes.size - offset, 64)
+        if (probeLen < 6) return false
+        val head = String(bytes, offset, probeLen, Charsets.UTF_8).trimStart()
+        if (!head.startsWith("WEBVTT")) return false
+        if (head.length == 6) return true
+        val next = head[6]
+        return next == '\r' || next == '\n' || next == ' ' || next == '\t'
+    }
+
+    internal fun isAllowedMainSiteSubtitleProxy(url: String): Boolean {
+        if (!Site.isMainSiteHost(url)) return false
+        val path = runCatching { URI(url).path?.lowercase(Locale.ROOT) }.getOrNull().orEmpty()
+        return path == "/api/subtitle-proxy" || path.startsWith("/api/subtitle-proxy/")
+    }
+
     internal fun folderNameFor(filmKey: String): String {
         val digest = MessageDigest.getInstance("SHA-256")
             .digest(filmKey.lowercase(Locale.ROOT).toByteArray(Charsets.UTF_8))
@@ -338,7 +363,8 @@ class OfflineDownloadManager internal constructor(
     private val diskCache: VideoDiskCache?,
     private val defaultUserAgentProvider: () -> String,
     private val cookieProvider: (String) -> String?,
-    private val bytesFetcher: suspend (url: String, source: FilmSource) -> FetchedOfflineBytes
+    private val bytesFetcher: suspend (url: String, source: FilmSource) -> FetchedOfflineBytes,
+    private val subtitleFetcher: (suspend (url: String, source: FilmSource) -> FetchedOfflineBytes)? = null
 ) {
     private val json = Json {
         ignoreUnknownKeys = true
@@ -352,6 +378,7 @@ class OfflineDownloadManager internal constructor(
     private val runningJobs = ConcurrentHashMap<String, Job>()
     private val pendingDeletions = ConcurrentHashMap<String, Job>()
     private val bootstrapPlans = ConcurrentHashMap<String, OfflineDownloadPlan>()
+    private val preloadedSubtitles = ConcurrentHashMap<String, ByteArray>()
     private val globalDownloadGate = Semaphore(MAX_CONCURRENT_FILMS)
 
     private val _records = MutableStateFlow<List<OfflineMovieRecord>>(emptyList())
@@ -412,13 +439,19 @@ class OfflineDownloadManager internal constructor(
         film: Film,
         variant: OfflineQualityVariant,
         source: FilmSource,
-        subtitle: SubtitleTrack?
+        subtitle: SubtitleTrack?,
+        preloadedSubtitleBytes: ByteArray? = null
     ) {
         val key = film.libraryKey
         val previousActive = activeJobs.remove(key)
         previousActive?.cancel()
         val previousRunning = runningJobs[key]
         previousRunning?.cancel()
+        if (preloadedSubtitleBytes != null && OfflineDownloadRules.isValidWebVtt(preloadedSubtitleBytes)) {
+            preloadedSubtitles[key] = preloadedSubtitleBytes
+        } else {
+            preloadedSubtitles.remove(key)
+        }
 
         val folder = OfflineDownloadRules.folderNameFor(key)
         val dir = File(rootDir, folder)
@@ -812,26 +845,33 @@ class OfflineDownloadManager internal constructor(
                 }
             }
 
-            // 2. 字幕按需落盘（失败不阻断视频离线缓存，但不吞取消异常）
+            // 2. 字幕按需落盘（优先复用在线播放已验证 VTT 字节，其次单次拉取并严格校验 WEBVTT；失败不阻断视频，但不吞取消异常）
             val subUrl = plan.subtitleUrl
             if (!subUrl.isNullOrBlank()) {
                 val vttFile = File(folderDir, "subtitle.vtt")
                 val hasVtt = if (vttFile.isFile && vttFile.length() > 0L) {
                     true
                 } else {
-                    try {
-                        val fetched = bytesFetcher(subUrl, source)
-                        coroutineContext.ensureActive()
-                        if (fetched.data.isNotEmpty()) {
-                            writeAtomically(vttFile, fetched.data)
-                            true
-                        } else {
+                    val preloaded = preloadedSubtitles.remove(filmKey)
+                    if (preloaded != null && OfflineDownloadRules.isValidWebVtt(preloaded)) {
+                        writeAtomically(vttFile, preloaded)
+                        true
+                    } else {
+                        try {
+                            val fetcher = subtitleFetcher ?: bytesFetcher
+                            val fetched = fetcher(subUrl, source)
+                            coroutineContext.ensureActive()
+                            if (OfflineDownloadRules.isValidWebVtt(fetched.data)) {
+                                writeAtomically(vttFile, fetched.data)
+                                true
+                            } else {
+                                false
+                            }
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
                             false
                         }
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (_: Exception) {
-                        false
                     }
                 }
                 if (hasVtt) {
@@ -963,6 +1003,7 @@ class OfflineDownloadManager internal constructor(
                 if (activeJobs[filmKey] !== myJob) return
                 runCatching { File(folderDir, PLAN_FILE_NAME).delete() }
                 bootstrapPlans.remove(filmKey)
+                preloadedSubtitles.remove(filmKey)
                 mutateLocked(filmKey) { rec ->
                     rec.copy(
                         status = OfflineDownloadStatus.COMPLETED,
@@ -1090,6 +1131,7 @@ class OfflineDownloadManager internal constructor(
         private const val MAX_CONCURRENT_SEGMENTS = 2
         private const val MAX_FETCH_ATTEMPTS = 3
         private const val MAX_OFFLINE_ASSET_BYTES = 24 * 1024 * 1024
+        private const val MAX_OFFLINE_SUBTITLE_BYTES = 2 * 1024 * 1024
         private const val PROGRESS_PERSIST_INTERVAL_MS = 3_000L
         private const val PLAN_FILE_NAME = "manifest_source.json"
         private const val FALLBACK_UA =
@@ -1118,9 +1160,64 @@ class OfflineDownloadManager internal constructor(
                         cookieProvider = cookieProvider,
                         bytesFetcher = { url, source ->
                             fetchWithRetries(url, source, cookieProvider)
+                        },
+                        subtitleFetcher = { url, source ->
+                            fetchSubtitleOnce(url, source, cookieProvider)
                         }
                     ).also { instance = it }
                 }
+            }
+        }
+
+        /**
+         * 字幕专用受控拉取：外置 CDN 仍走常规通道；主站域名仅允许单次拉取已核实的 `/api/subtitle-proxy`（不走多通道并发重试），
+         * 且严格校验响应正文为合法 `WEBVTT` 后才返回，保持主站视频分片/清单防封策略完全不变。
+         */
+        private suspend fun fetchSubtitleOnce(
+            url: String,
+            source: FilmSource,
+            cookieProvider: (String) -> String?
+        ): FetchedOfflineBytes = withContext(Dispatchers.IO) {
+            if (!Site.isMainSiteHost(url)) {
+                return@withContext fetchWithRetries(url, source, cookieProvider)
+            }
+            if (!OfflineDownloadRules.isAllowedMainSiteSubtitleProxy(url)) {
+                throw NonRetryableOfflineException("为防封禁，禁止直接离线抓取主站资源")
+            }
+            val requestBuilder = Request.Builder()
+                .url(url)
+                .header("User-Agent", source.userAgent)
+            source.buildReferer(url)?.let { requestBuilder.header("Referer", it) }
+            source.buildOriginHeader(url)?.let { requestBuilder.header("Origin", it) }
+            cookieProvider(url)?.takeIf { it.isNotEmpty() }?.let { requestBuilder.header("Cookie", it) }
+
+            val channelIdx = MultiChannelOkHttpPool.nextChannelIndex()
+            val call = MultiChannelOkHttpPool.clientAt(channelIdx).newCall(requestBuilder.build())
+            val cancelHandle = coroutineContext[Job]?.invokeOnCompletion { call.cancel() }
+            try {
+                call.execute().use { response ->
+                    val finalUrl = response.request.url.toString()
+                    if (Site.isMainSiteHost(finalUrl) && !OfflineDownloadRules.isAllowedMainSiteSubtitleProxy(finalUrl)) {
+                        throw NonRetryableOfflineException("为防封禁，禁止直接离线抓取主站资源")
+                    }
+                    if (!response.isSuccessful) {
+                        throw OfflineDownloadException("字幕请求返回 HTTP ${response.code}")
+                    }
+                    val body = response.body ?: throw OfflineDownloadException("字幕返回空响应")
+                    if (body.contentLength() > MAX_OFFLINE_SUBTITLE_BYTES) {
+                        throw NonRetryableOfflineException("字幕文件过大")
+                    }
+                    val bytes = readBoundedAssetBytes(body.byteStream(), MAX_OFFLINE_SUBTITLE_BYTES)
+                    if (!OfflineDownloadRules.isValidWebVtt(bytes)) {
+                        throw NonRetryableOfflineException("字幕响应不是有效 WebVTT")
+                    }
+                    FetchedOfflineBytes(data = bytes, finalUrl = finalUrl)
+                }
+            } catch (e: CancellationException) {
+                call.cancel()
+                throw e
+            } finally {
+                cancelHandle?.dispose()
             }
         }
 

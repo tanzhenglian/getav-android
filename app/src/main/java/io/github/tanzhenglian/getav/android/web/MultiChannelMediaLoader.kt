@@ -12,6 +12,7 @@ import androidx.media3.datasource.DataSourceException
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.TransferListener
+import io.github.tanzhenglian.getav.android.data.OfflineDownloadRules
 import io.github.tanzhenglian.getav.android.data.Site
 import okhttp3.Call
 import okhttp3.ConnectionPool
@@ -556,6 +557,8 @@ internal class MultiChannelMediaLoader(
     private val segmentLocations = ConcurrentHashMap<String, SegmentLocation>()
     private val inFlightPrefetches = ConcurrentHashMap<String, PrefetchHandle>()
     private val prefetchSkipUntilMs = ConcurrentHashMap<String, Long>()
+    private val subtitleUrlSet: Set<String> = filmSource.subtitles.map { it.url }.toSet()
+    private val subtitleCache = ConcurrentHashMap<String, ByteArray>()
     private val activeCalls = ConcurrentHashMap.newKeySet<Call>()
 
     private val segmentCacheLock = Object()
@@ -575,6 +578,8 @@ internal class MultiChannelMediaLoader(
     override fun createDataSource(): DataSource = MultiChannelDataSource()
 
     internal fun createTestDataSource(): MultiChannelDataSource = MultiChannelDataSource()
+
+    fun cachedSubtitleBytes(url: String): ByteArray? = subtitleCache[url]
 
     /**
      * 拿到片源后立即后台预热最高清媒体播放列表（与 ExoPlayer 初始化并行），
@@ -1346,6 +1351,8 @@ internal class MultiChannelMediaLoader(
         private var directBytesRead: Long = 0L
         private var directCacheUrl: String? = null
         private var directCacheOut: ByteArrayOutputStream? = null
+        private var directSubtitleUrl: String? = null
+        private var directSubtitleOut: ByteArrayOutputStream? = null
 
         private val closed = AtomicBoolean(false)
         private val foregroundHeld = AtomicBoolean(false)
@@ -1625,6 +1632,9 @@ internal class MultiChannelMediaLoader(
                     directCacheUrl = url
                     directCacheOut = ByteArrayOutputStream(if (serverLength > 0L) serverLength.toInt() else 512 * 1024)
                 }
+            } else if (isWholeRequest && skipBytes == 0L && url in subtitleUrlSet && serverLength <= MAX_SUBTITLE_CACHE_BYTES) {
+                directSubtitleUrl = url
+                directSubtitleOut = ByteArrayOutputStream(if (serverLength > 0L) serverLength.toInt() else 64 * 1024)
             }
             directStream = rawStream
             opened = true
@@ -1797,6 +1807,14 @@ internal class MultiChannelMediaLoader(
                         directCacheOut = null
                     }
                 }
+                directSubtitleOut?.let { out ->
+                    if (out.size() + n <= MAX_SUBTITLE_CACHE_BYTES) {
+                        out.write(buffer, offset, n)
+                    } else {
+                        directSubtitleUrl = null
+                        directSubtitleOut = null
+                    }
+                }
                 notifyBytesTransferred(n)
             }
             return n
@@ -1813,6 +1831,16 @@ internal class MultiChannelMediaLoader(
             directCacheOut = null
             if (cacheUrl != null && cacheOut != null && cacheOut.size() > 0) {
                 diskCache?.writeSegmentAsync(cacheUrl, cacheOut.toByteArray())
+            }
+            val subUrl = directSubtitleUrl
+            val subOut = directSubtitleOut
+            directSubtitleUrl = null
+            directSubtitleOut = null
+            if (subUrl != null && subOut != null && subOut.size() > 0 && subtitleCache.size < MAX_CACHED_SUBTITLES) {
+                val bytes = subOut.toByteArray()
+                if (OfflineDownloadRules.isValidWebVtt(bytes)) {
+                    subtitleCache[subUrl] = bytes
+                }
             }
             releaseForeground()
         }
@@ -1835,6 +1863,8 @@ internal class MultiChannelMediaLoader(
             attachedPrefetch = null
             directCacheUrl = null
             directCacheOut = null
+            directSubtitleUrl = null
+            directSubtitleOut = null
             directChannelIdx = -1
             directBytesRemaining = C.LENGTH_UNSET.toLong()
             runCatching { directStream?.close() }
@@ -1871,5 +1901,7 @@ internal class MultiChannelMediaLoader(
         private const val MAX_CACHED_SEGMENTS = 6
         private const val MAX_MANIFEST_CACHE_BYTES = 2 * 1024 * 1024
         private const val MAX_CACHED_MANIFESTS = 8
+        private const val MAX_SUBTITLE_CACHE_BYTES = 2 * 1024 * 1024
+        private const val MAX_CACHED_SUBTITLES = 4
     }
 }

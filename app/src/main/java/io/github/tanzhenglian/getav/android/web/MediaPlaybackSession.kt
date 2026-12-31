@@ -669,6 +669,8 @@ class MediaPlaybackSession(
         return current to current.subtitles.firstOrNull()
     }
 
+    fun cachedSubtitleBytes(url: String): ByteArray? = activeMediaLoader?.cachedSubtitleBytes(url)
+
     /**
      * 使用本地已下载完成的离线影片目录 100% 离线播放（直接通过 Media3 FileDataSource 读取本地 index.m3u8 与 subtitle.vtt）。
      */
