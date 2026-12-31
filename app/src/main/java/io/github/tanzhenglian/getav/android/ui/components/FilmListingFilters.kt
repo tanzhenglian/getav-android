@@ -113,7 +113,11 @@ enum class ListingFilterContext {
     SUBTITLE,
     FOUR_K,
     SEARCH,
+    ACTOR,
     GENERAL;
+
+    val sortParamName: String
+        get() = if (this == ACTOR) "sortBy" else "sort"
 
     val sortOptions: List<FilmSortOption>
         get() = when (this) {
@@ -140,6 +144,14 @@ enum class ListingFilterContext {
                 FilmSortOption("releaseDate", "发行日期"),
                 FilmSortOption("duration", "时长")
             )
+            ACTOR -> listOf(
+                FilmSortOption("date", "发行日期"),
+                FilmSortOption("latest", "最新"),
+                FilmSortOption("popular", "最热"),
+                FilmSortOption("favorites", "最多收藏"),
+                FilmSortOption("rating", "最高评分"),
+                FilmSortOption("duration", "时长")
+            )
             CENSORED, UNCENSORED, SUBTITLE, FOUR_K, GENERAL -> listOf(
                 FilmSortOption("latest", "最新"),
                 FilmSortOption("popular", "最热"),
@@ -155,6 +167,7 @@ enum class ListingFilterContext {
             LATEST -> "releaseDate"
             HOT -> "daily"
             SEARCH -> ""
+            ACTOR -> "date"
             CENSORED, UNCENSORED, SUBTITLE, FOUR_K, GENERAL -> "latest"
         }
 
@@ -224,6 +237,7 @@ enum class ListingFilterContext {
             val first = segments.first()
             if (first == "videos") return null
             if (segments.size == 1 && first in nonFilmDirectoryRoots) return null
+            if (segments.size == 2 && first == "stars" && segments[1] != "rankings") return ACTOR
             return when (first) {
                 "latest" -> LATEST
                 "hot" -> HOT
@@ -319,6 +333,7 @@ data class FilmListingFilterState(
         val managedKeys = mutableSetOf(
             "sort", "censorship", "solo", "uc", "sub", "subMode", "4k", "is4k", "duration", "year", "page"
         )
+        if (context == ListingFilterContext.ACTOR) managedKeys.add("sortBy")
         if (context == ListingFilterContext.SUBTITLE) managedKeys.add("type")
         if (context == ListingFilterContext.CENSORED || context == ListingFilterContext.UNCENSORED) {
             managedKeys.add("source")
@@ -332,7 +347,7 @@ data class FilmListingFilterState(
         }
 
         if (sort.isNotEmpty()) {
-            params.add("sort" to sort)
+            params.add(context.sortParamName to sort)
         }
 
         if (context.supportsFilters) {
@@ -408,7 +423,11 @@ data class FilmListingFilterState(
             }
 
             val validSorts = context.sortOptions.map { it.value }.toSet()
-            val rawSort = query["sort"]
+            val rawSort = if (context == ListingFilterContext.ACTOR) {
+                query["sortBy"]?.takeIf { it.isNotEmpty() } ?: query["sort"]
+            } else {
+                query["sort"]
+            }
             val sort = if (!rawSort.isNullOrEmpty() && rawSort in validSorts) {
                 rawSort
             } else {
