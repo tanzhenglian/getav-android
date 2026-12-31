@@ -21,10 +21,12 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -95,6 +97,7 @@ import io.github.tanzhenglian.getav.android.model.Film
 import io.github.tanzhenglian.getav.android.model.PlayerPreferences
 import io.github.tanzhenglian.getav.android.ui.components.CoverImage
 import io.github.tanzhenglian.getav.android.ui.components.WebViewContainer
+import io.github.tanzhenglian.getav.android.ui.theme.InkCard
 import io.github.tanzhenglian.getav.android.ui.theme.Rose
 import io.github.tanzhenglian.getav.android.web.MediaPlaybackSession
 import io.github.tanzhenglian.getav.android.web.PlaybackMode
@@ -756,38 +759,36 @@ fun InlinePlayerStage(
                                     onDismissRequest = {
                                         qualityMenuOpen = false
                                         scheduleAutoHide()
-                                    }
+                                    },
+                                    containerColor = InkCard,
+                                    modifier = Modifier
+                                        .widthIn(min = 84.dp, max = 112.dp)
+                                        .heightIn(max = 180.dp)
                                 ) {
-                                    DropdownMenuItem(
-                                        text = { Text("自动（推荐 · 高清优先自适应）") },
-                                        trailingIcon = if (selectedQuality == VideoQualitySelection.Auto) {
-                                            { Icon(Icons.Default.Check, contentDescription = null, tint = Rose) }
-                                        } else null,
+                                    CompactMenuOptionRow(
+                                        label = "自动",
+                                        selected = selectedQuality == VideoQualitySelection.Auto,
                                         onClick = {
                                             qualityMenuOpen = false
                                             session.selectVideoQuality(VideoQualitySelection.Auto)
                                             scheduleAutoHide()
                                         }
                                     )
-                                    DropdownMenuItem(
-                                        text = { Text("最高清（锁定原画）") },
-                                        trailingIcon = if (selectedQuality == VideoQualitySelection.Highest) {
-                                            { Icon(Icons.Default.Check, contentDescription = null, tint = Rose) }
-                                        } else null,
-                                        onClick = {
-                                            qualityMenuOpen = false
-                                            session.selectVideoQuality(VideoQualitySelection.Highest)
-                                            scheduleAutoHide()
-                                        }
-                                    )
+                                    if (selectedQuality == VideoQualitySelection.Highest) {
+                                        CompactMenuOptionRow(
+                                            label = "最高清",
+                                            selected = true,
+                                            onClick = {
+                                                qualityMenuOpen = false
+                                                scheduleAutoHide()
+                                            }
+                                        )
+                                    }
                                     if (qualityOptions.size > 1) {
                                         qualityOptions.forEach { option ->
-                                            val isSelected = selectedQuality == option.selection
-                                            DropdownMenuItem(
-                                                text = { Text(option.label) },
-                                                trailingIcon = if (isSelected) {
-                                                    { Icon(Icons.Default.Check, contentDescription = null, tint = Rose) }
-                                                } else null,
+                                            CompactMenuOptionRow(
+                                                label = option.label,
+                                                selected = selectedQuality == option.selection,
                                                 onClick = {
                                                     qualityMenuOpen = false
                                                     session.selectVideoQuality(option.selection)
@@ -799,14 +800,9 @@ fun InlinePlayerStage(
                                         val singleLabel = activeVideoHeight?.let {
                                             VideoQualityRules.resolutionLabel(it, 0)
                                         } ?: "默认"
-                                        DropdownMenuItem(
-                                            text = {
-                                                Text(
-                                                    text = "当前片源为单一清晰度（$singleLabel）",
-                                                    fontSize = 12.sp,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                                )
-                                            },
+                                        CompactMenuOptionRow(
+                                            label = singleLabel,
+                                            selected = false,
                                             enabled = false,
                                             onClick = {}
                                         )
@@ -1055,5 +1051,44 @@ private fun TimeStepperColumn(
             fontFamily = FontFamily.Monospace
         )
         TextButton(onClick = onDecrement) { Text("−") }
+    }
+}
+
+@Composable
+private fun CompactMenuOptionRow(
+    label: String,
+    selected: Boolean,
+    enabled: Boolean = true,
+    onClick: () -> Unit
+) {
+    val textColor = when {
+        !enabled -> MaterialTheme.colorScheme.onSurfaceVariant
+        selected -> Rose
+        else -> MaterialTheme.colorScheme.onSurface
+    }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Text(
+            text = label,
+            fontSize = 13.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+            color = textColor,
+            maxLines = 1
+        )
+        if (selected) {
+            Spacer(modifier = Modifier.width(6.dp))
+            Icon(
+                imageVector = Icons.Default.Check,
+                contentDescription = null,
+                tint = Rose,
+                modifier = Modifier.size(14.dp)
+            )
+        }
     }
 }

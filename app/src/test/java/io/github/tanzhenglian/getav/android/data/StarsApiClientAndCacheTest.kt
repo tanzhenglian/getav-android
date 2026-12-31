@@ -987,7 +987,7 @@ class StarsApiClientAndCacheTest {
         val variants = OfflineDownloadRules.parseSelectableVariants(master, null)
         // 默认过滤 240p，按清晰度降序排列
         assertEquals(listOf(2160, 1080, 480), variants.map { it.height })
-        assertEquals("4K (2160p)", variants[0].label)
+        assertEquals("4K", variants[0].label)
         assertEquals("4K", variants[0].shortLabel)
 
         val mediaPlaylist = """

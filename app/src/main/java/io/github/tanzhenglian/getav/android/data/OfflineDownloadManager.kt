@@ -144,11 +144,11 @@ object OfflineDownloadRules {
     fun formatLabel(height: Int, bandwidth: Int, rawName: String? = null): Pair<String, String> {
         val cleanName = rawName?.trim().orEmpty()
         return when {
-            height >= 2160 -> "4K (2160p)" to "4K"
+            height >= 2160 -> "4K" to "4K"
             height > 0 -> "${height}p" to "${height}p"
             cleanName.isNotEmpty() && !cleanName.equals("default", ignoreCase = true) -> cleanName to cleanName
-            bandwidth > 0 -> "${bandwidth / 1000}kbps" to "${bandwidth / 1000}k"
-            else -> "默认原画" to "原画"
+            bandwidth > 0 -> "${bandwidth / 1000}k" to "${bandwidth / 1000}k"
+            else -> "原画" to "原画"
         }
     }
 

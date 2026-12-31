@@ -208,9 +208,9 @@ data class VideoQualityOption(
 
 object VideoQualityRules {
     fun resolutionLabel(height: Int, bitrate: Int): String = when {
-        height >= 2160 -> "4K (2160p)"
+        height >= 2160 -> "4K"
         height > 0 -> "${height}p"
-        bitrate > 0 -> "${bitrate / 1000}kbps"
+        bitrate > 0 -> "${bitrate / 1000}k"
         else -> "默认"
     }
 
@@ -226,7 +226,7 @@ object VideoQualityRules {
     }
 
     /**
-     * 对视频轨道按分辨率/码率去重并降序排列，同一分辨率保留最高码率轨道。
+     * 对视频轨道按分辨率/码率去重并降序排列，默认过滤 360p/240p（除非片源仅有低清档），同一分辨率保留最高码率轨道。
      */
     fun buildUniqueSortedOptions(
         rawTracks: List<VideoQualitySelection.Fixed>
@@ -234,12 +234,14 @@ object VideoQualityRules {
         if (rawTracks.isEmpty()) return emptyList()
         val hasHeight = rawTracks.any { it.height > 0 }
         val deduped = if (hasHeight) {
-            rawTracks
+            val byHeight = rawTracks
                 .filter { it.height > 0 }
                 .groupBy { it.height }
                 .values
                 .map { sameHeight -> sameHeight.maxBy { it.bitrate } }
-                .sortedWith(compareByDescending<VideoQualitySelection.Fixed> { it.height }.thenByDescending { it.bitrate })
+            val standard = byHeight.filter { it.height >= 480 }
+            val chosen = if (standard.isNotEmpty()) standard else byHeight
+            chosen.sortedWith(compareByDescending<VideoQualitySelection.Fixed> { it.height }.thenByDescending { it.bitrate })
         } else {
             rawTracks
                 .groupBy { it.bitrate }
