@@ -13,9 +13,11 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -39,7 +41,6 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -542,30 +543,35 @@ fun MineScreen(
                                                 pendingHistoryDownload = null
                                             }
                                         },
-                                        containerColor = InkCard
+                                        containerColor = InkCard,
+                                        modifier = Modifier
+                                            .widthIn(min = 76.dp, max = 104.dp)
+                                            .heightIn(max = 160.dp)
                                     ) {
                                         if (pending != null && pending.film.libraryKey == entry.film.libraryKey) {
-                                            pending.variants.forEachIndexed { vIdx, variant ->
-                                                if (vIdx > 0) {
-                                                    HorizontalDivider(color = SubtleBorder)
+                                            pending.variants.forEach { variant ->
+                                                Row(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .clickable {
+                                                            offlineDownloads.startDownload(
+                                                                film = pending.film,
+                                                                variant = variant,
+                                                                media = pending.media,
+                                                                pageUrl = pending.pageUrl
+                                                            )
+                                                            pendingHistoryDownload = null
+                                                        }
+                                                        .padding(horizontal = 12.dp, vertical = 7.dp),
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    Text(
+                                                        text = variant.shortLabel,
+                                                        fontSize = 13.sp,
+                                                        fontWeight = FontWeight.Medium,
+                                                        maxLines = 1
+                                                    )
                                                 }
-                                                DropdownMenuItem(
-                                                    text = {
-                                                        Text(
-                                                            text = variant.shortLabel,
-                                                            fontWeight = FontWeight.Medium
-                                                        )
-                                                    },
-                                                    onClick = {
-                                                        offlineDownloads.startDownload(
-                                                            film = pending.film,
-                                                            variant = variant,
-                                                            media = pending.media,
-                                                            pageUrl = pending.pageUrl
-                                                        )
-                                                        pendingHistoryDownload = null
-                                                    }
-                                                )
                                             }
                                         }
                                     }

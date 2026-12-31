@@ -109,15 +109,25 @@ class FilmModelsTest {
     @Test
     fun videoQualityRules_sortsDescendingAndDeduplicatesByHighestBitrate() {
         val raw = listOf(
-            VideoQualitySelection.Fixed(0, 0, height = 480, bitrate = 900_000),
-            VideoQualitySelection.Fixed(0, 1, height = 1080, bitrate = 3_000_000),
-            VideoQualitySelection.Fixed(0, 2, height = 1080, bitrate = 5_500_000),
-            VideoQualitySelection.Fixed(0, 3, height = 2160, bitrate = 12_000_000),
-            VideoQualitySelection.Fixed(0, 4, height = 720, bitrate = 2_000_000)
+            VideoQualitySelection.Fixed(0, 0, height = 240, bitrate = 380_000),
+            VideoQualitySelection.Fixed(0, 1, height = 360, bitrate = 650_000),
+            VideoQualitySelection.Fixed(0, 2, height = 480, bitrate = 900_000),
+            VideoQualitySelection.Fixed(0, 3, height = 1080, bitrate = 3_000_000),
+            VideoQualitySelection.Fixed(0, 4, height = 1080, bitrate = 5_500_000),
+            VideoQualitySelection.Fixed(0, 5, height = 2160, bitrate = 12_000_000),
+            VideoQualitySelection.Fixed(0, 6, height = 720, bitrate = 2_000_000)
         )
         val options = VideoQualityRules.buildUniqueSortedOptions(raw)
-        assertEquals(listOf("4K (2160p)", "1080p", "720p", "480p"), options.map { it.label })
+        assertEquals(listOf("4K", "1080p", "720p", "480p"), options.map { it.label })
         assertEquals(5_500_000, options[1].bitrate)
+        // 片源仅有低清档时仍保留低清选项
+        val lowOnly = VideoQualityRules.buildUniqueSortedOptions(
+            listOf(
+                VideoQualitySelection.Fixed(0, 0, height = 240, bitrate = 380_000),
+                VideoQualitySelection.Fixed(0, 1, height = 360, bitrate = 650_000)
+            )
+        )
+        assertEquals(listOf("360p", "240p"), lowOnly.map { it.label })
         assertEquals("1080p", VideoQualityRules.shortBadgeLabel(1080, VideoQualitySelection.Highest))
         assertEquals("最高清", VideoQualityRules.shortBadgeLabel(null, VideoQualitySelection.Highest))
         assertEquals("自动 720p", VideoQualityRules.shortBadgeLabel(720, VideoQualitySelection.Auto))

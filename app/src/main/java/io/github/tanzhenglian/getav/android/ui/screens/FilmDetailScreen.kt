@@ -18,10 +18,12 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -46,7 +48,6 @@ import androidx.compose.material3.AssistChip
 import androidx.compose.material3.AssistChipDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -708,76 +709,102 @@ private fun DetailContentScroll(
                                 DropdownMenu(
                                     expanded = showQualityPicker && offlineRecord == null,
                                     onDismissRequest = onDismissQualityPicker,
-                                    containerColor = InkCard
+                                    containerColor = InkCard,
+                                    modifier = Modifier
+                                        .widthIn(min = 76.dp, max = 104.dp)
+                                        .heightIn(max = 160.dp)
                                 ) {
-                                    availableDownloadVariants.forEachIndexed { index, variant ->
-                                        if (index > 0) {
-                                            HorizontalDivider(color = SubtleBorder)
+                                    availableDownloadVariants.forEach { variant ->
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clickable { onSelectQuality(variant) }
+                                                .padding(horizontal = 12.dp, vertical = 7.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                text = variant.shortLabel,
+                                                fontSize = 13.sp,
+                                                fontWeight = FontWeight.Medium,
+                                                maxLines = 1
+                                            )
                                         }
-                                        DropdownMenuItem(
-                                            text = {
-                                                Text(
-                                                    text = variant.shortLabel,
-                                                    fontWeight = FontWeight.Medium
-                                                )
-                                            },
-                                            onClick = { onSelectQuality(variant) }
-                                        )
                                     }
                                 }
                                 DropdownMenu(
                                     expanded = showOfflineActions && offlineRecord != null,
                                     onDismissRequest = onDismissOfflineActions,
-                                    containerColor = InkCard
+                                    containerColor = InkCard,
+                                    modifier = Modifier.widthIn(min = 104.dp, max = 132.dp)
                                 ) {
                                     val rec = offlineRecord
                                     if (rec?.status == OfflineDownloadStatus.DOWNLOADING) {
-                                        DropdownMenuItem(
-                                            text = { Text("暂停下载", fontWeight = FontWeight.Medium) },
-                                            leadingIcon = {
-                                                Icon(
-                                                    imageVector = Icons.Default.Pause,
-                                                    contentDescription = null,
-                                                    modifier = Modifier.size(18.dp)
-                                                )
-                                            },
-                                            onClick = onPauseOffline
-                                        )
-                                        HorizontalDivider(color = SubtleBorder)
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clickable(onClick = onPauseOffline)
+                                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.Pause,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                            Text(
+                                                text = "暂停下载",
+                                                fontSize = 13.sp,
+                                                fontWeight = FontWeight.Medium,
+                                                maxLines = 1
+                                            )
+                                        }
                                     } else if (rec?.status == OfflineDownloadStatus.PAUSED ||
                                         rec?.status == OfflineDownloadStatus.FAILED
                                     ) {
-                                        DropdownMenuItem(
-                                            text = { Text("继续下载", fontWeight = FontWeight.Medium) },
-                                            leadingIcon = {
-                                                Icon(
-                                                    imageVector = Icons.Default.PlayArrow,
-                                                    contentDescription = null,
-                                                    modifier = Modifier.size(18.dp)
-                                                )
-                                            },
-                                            onClick = onResumeOffline
-                                        )
-                                        HorizontalDivider(color = SubtleBorder)
-                                    }
-                                    DropdownMenuItem(
-                                        text = {
-                                            Text(
-                                                text = "删除缓存",
-                                                color = MaterialTheme.colorScheme.error,
-                                                fontWeight = FontWeight.Medium
-                                            )
-                                        },
-                                        leadingIcon = {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clickable(onClick = onResumeOffline)
+                                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
                                             Icon(
-                                                imageVector = Icons.Default.DeleteOutline,
+                                                imageVector = Icons.Default.PlayArrow,
                                                 contentDescription = null,
-                                                tint = MaterialTheme.colorScheme.error,
-                                                modifier = Modifier.size(18.dp)
+                                                modifier = Modifier.size(16.dp)
                                             )
-                                        },
-                                        onClick = onDeleteOffline
-                                    )
+                                            Text(
+                                                text = "继续下载",
+                                                fontSize = 13.sp,
+                                                fontWeight = FontWeight.Medium,
+                                                maxLines = 1
+                                            )
+                                        }
+                                    }
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable(onClick = onDeleteOffline)
+                                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.DeleteOutline,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.error,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Text(
+                                            text = "删除缓存",
+                                            color = MaterialTheme.colorScheme.error,
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            maxLines = 1
+                                        )
+                                    }
                                 }
                             }
                             Spacer(modifier = Modifier.width(8.dp))
