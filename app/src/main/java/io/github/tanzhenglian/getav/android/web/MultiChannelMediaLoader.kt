@@ -5,11 +5,13 @@ import android.util.Log
 import android.webkit.CookieManager
 import androidx.annotation.OptIn
 import androidx.media3.common.C
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.datasource.BaseDataSource
 import androidx.media3.datasource.DataSource
+import androidx.media3.datasource.DataSourceException
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.HttpDataSource
+import androidx.media3.datasource.TransferListener
 import io.github.tanzhenglian.getav.android.data.Site
 import okhttp3.Call
 import okhttp3.ConnectionPool
@@ -38,6 +40,7 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLongArray
 import java.util.concurrent.atomic.AtomicReference
 import java.util.concurrent.atomic.AtomicReferenceArray
+import kotlin.math.max
 import kotlin.math.min
 
 /**
@@ -202,8 +205,11 @@ internal class StreamingSegmentBuffer(
     private val maxCacheBytes: Int = MAX_CACHED_SEGMENT_BYTES
 ) {
     private val lock = Object()
-    private val chunks = ArrayList<ByteArray>()
+    private val chunks = ArrayList<ByteArray?>()
     private var totalWritten = 0
+    private var retainedBytes = 0
+    private var cursorIndex = 0
+    private var releasedUpTo = 0
     private var responseReady = false
     private var completed = false
     private var aborted = false
@@ -249,20 +255,56 @@ internal class StreamingSegmentBuffer(
         }
     }
 
-    fun appendChunk(bytes: ByteArray, length: Int): Boolean {
+    /**
+     * 写入新收到的字节块；
+     * - 超过 `maxCacheBytes` 且尚未被播放器挂载时立刻拒收并停止复制，防止大分片无界涨内存；
+     * - 已被播放器挂载时释放已读块并施加反压，确保常驻内存严格受 `maxCacheBytes` 约束。
+     */
+    fun appendChunk(bytes: ByteArray, length: Int, isAttached: () -> Boolean = { true }): Boolean {
         if (length <= 0) return true
         synchronized(lock) {
             if (aborted) return false
             if (totalWritten + length > maxCacheBytes) {
                 cacheable = false
+                releaseConsumedLocked()
+                if (!isAttached()) {
+                    return false
+                }
+                while (!aborted && retainedBytes > 0 && retainedBytes + length > maxCacheBytes) {
+                    if (!isAttached()) {
+                        return false
+                    }
+                    try {
+                        lock.wait(50L)
+                    } catch (_: InterruptedException) {
+                        Thread.currentThread().interrupt()
+                        return false
+                    }
+                    releaseConsumedLocked()
+                }
+                if (aborted) return false
             }
             val copy = bytes.copyOf(length)
             chunks.add(copy)
             totalWritten += length
+            retainedBytes += length
             lock.notifyAll()
             return cacheable
         }
     }
+
+    private fun releaseConsumedLocked() {
+        while (releasedUpTo < cursorIndex && releasedUpTo < chunks.size) {
+            val consumed = chunks[releasedUpTo]
+            if (consumed != null) {
+                retainedBytes -= consumed.size
+                chunks[releasedUpTo] = null
+            }
+            releasedUpTo++
+        }
+    }
+
+    internal fun retainedBytesForTest(): Int = synchronized(lock) { retainedBytes }
 
     fun markCompleted() {
         synchronized(lock) {
@@ -288,6 +330,8 @@ internal class StreamingSegmentBuffer(
             cacheable = false
             completed = true
             responseReady = true
+            chunks.clear()
+            retainedBytes = 0
             lock.notifyAll()
         }
     }
@@ -301,6 +345,7 @@ internal class StreamingSegmentBuffer(
         val merged = ByteArray(totalWritten)
         var offset = 0
         for (chunk in chunks) {
+            if (chunk == null) return null
             System.arraycopy(chunk, 0, merged, offset, chunk.size)
             offset += chunk.size
         }
@@ -362,6 +407,12 @@ internal class StreamingSegmentBuffer(
                     }
                     if (chunkIndex < chunks.size) {
                         val current = chunks[chunkIndex]
+                        if (current == null) {
+                            chunkIndex++
+                            chunkOffset = 0
+                            cursorIndex = max(cursorIndex, chunkIndex)
+                            continue
+                        }
                         val available = current.size - chunkOffset
                         val toCopy = min(available, maxLength)
                         System.arraycopy(current, chunkOffset, target, offset, toCopy)
@@ -369,6 +420,11 @@ internal class StreamingSegmentBuffer(
                         if (chunkOffset >= current.size) {
                             chunkIndex++
                             chunkOffset = 0
+                            cursorIndex = max(cursorIndex, chunkIndex)
+                            if (!cacheable) {
+                                releaseConsumedLocked()
+                                lock.notifyAll()
+                            }
                         }
                         return toCopy
                     }
@@ -417,6 +473,7 @@ internal class MultiChannelMediaLoader(
     private val enablePrefetch: Boolean = true,
     private val diskCache: VideoDiskCache? = null,
     private val bypassManifestDiskCache: Boolean = false,
+    private val prefetchTransferListener: TransferListener? = null,
     private val cookieProvider: (String) -> String? = { url ->
         runCatching { CookieManager.getInstance().getCookie(url) }.getOrNull()
     }
@@ -480,12 +537,25 @@ internal class MultiChannelMediaLoader(
     private var lastChannelIndex: Int = 0
     @Volatile
     private var pendingSeekTargetUrl: String? = null
+    @Volatile
+    private var pendingSeekPlaylistUrl: String? = null
+
+    internal var onPrefetchNetworkSampleForTest: ((String, Long) -> Unit)? = null
+
+    private val prefetchMetricSource: DataSource = object : DataSource {
+        override fun addTransferListener(transferListener: TransferListener) {}
+        override fun open(dataSpec: DataSpec): Long = C.LENGTH_UNSET.toLong()
+        override fun read(buffer: ByteArray, offset: Int, length: Int): Int = C.RESULT_END_OF_INPUT
+        override fun getUri(): Uri? = null
+        override fun close() {}
+    }
 
     private val manifestCache = ConcurrentHashMap<String, CachedSegment>()
     private val inFlightManifests = ConcurrentHashMap<String, CompletableFuture<ManifestFetchOutcome>>()
     private val playlistSegments = ConcurrentHashMap<String, List<HlsSegmentEntry>>()
     private val segmentLocations = ConcurrentHashMap<String, SegmentLocation>()
     private val inFlightPrefetches = ConcurrentHashMap<String, PrefetchHandle>()
+    private val prefetchSkipUntilMs = ConcurrentHashMap<String, Long>()
     private val activeCalls = ConcurrentHashMap.newKeySet<Call>()
 
     private val segmentCacheLock = Object()
@@ -503,6 +573,8 @@ internal class MultiChannelMediaLoader(
     }
 
     override fun createDataSource(): DataSource = MultiChannelDataSource()
+
+    internal fun createTestDataSource(): MultiChannelDataSource = MultiChannelDataSource()
 
     /**
      * 拿到片源后立即后台预热最高清媒体播放列表（与 ExoPlayer 初始化并行），
@@ -542,13 +614,21 @@ internal class MultiChannelMediaLoader(
         val targetUrl = segments[targetIndex].url
 
         pendingSeekTargetUrl = targetUrl
+        pendingSeekPlaylistUrl = playlistUrl
+        // 同步推进锚点到新快进目标，杜绝任何竞态窗口内调度器再按旧播放位置重拉已取消的废弃分片
+        lastRequestedSegmentUrl = targetUrl
+        lastActivePlaylistUrl = playlistUrl
         // 立刻清理远离新目标位置的旧预取（避免旧位置下载继续占带宽）
         cancelStalePrefetches(SegmentLocation(playlistUrl, targetIndex))
 
-        // 若目标分片已在内存或在途预取中则直接复用，磁盘存在检查放入后台线程避免主线程 I/O
-        if (Site.isMainSiteHost(targetUrl) || readCachedSegment(targetUrl) != null) {
+        // 若目标分片已在内存、命中失败/超大分片跳过规则或在途预取中则不重复后台预热，磁盘检查放后台线程避免主线程 I/O
+        if (Site.isMainSiteHost(targetUrl) ||
+            isPrefetchSkipped(targetUrl) ||
+            readCachedSegment(targetUrl) != null
+        ) {
             if (pendingSeekTargetUrl == targetUrl) {
                 pendingSeekTargetUrl = null
+                pendingSeekPlaylistUrl = null
             }
             return
         }
@@ -557,24 +637,35 @@ internal class MultiChannelMediaLoader(
         runCatching {
             backgroundExecutor.execute {
                 if (released.get() || rateLimited.get() || pendingSeekTargetUrl != targetUrl) return@execute
-                if (readCachedSegment(targetUrl) != null || diskCache?.hasSegment(targetUrl) == true) {
+                if (isPrefetchSkipped(targetUrl) ||
+                    readCachedSegment(targetUrl) != null ||
+                    diskCache?.hasSegment(targetUrl) == true
+                ) {
                     if (pendingSeekTargetUrl == targetUrl) {
                         pendingSeekTargetUrl = null
+                        pendingSeekPlaylistUrl = null
                     }
                     return@execute
                 }
                 if (inFlightPrefetches.containsKey(targetUrl)) return@execute
                 val channelIdx = MultiChannelOkHttpPool.nextChannelIndex(excluding = lastChannelIndex)
-                lastRequestedSegmentUrl = targetUrl
-                lastActivePlaylistUrl = playlistUrl
                 lastChannelIndex = channelIdx
-                startSinglePrefetch(
+                val started = startSinglePrefetch(
                     url = targetUrl,
                     playlistUrl = playlistUrl,
                     segmentIndex = targetIndex,
                     channelIndex = channelIdx,
                     urgent = true
                 )
+                if (!started && !inFlightPrefetches.containsKey(targetUrl) && pendingSeekTargetUrl == targetUrl) {
+                    pendingSeekTargetUrl = null
+                    pendingSeekPlaylistUrl = null
+                }
+            }
+        }.onFailure {
+            if (pendingSeekTargetUrl == targetUrl) {
+                pendingSeekTargetUrl = null
+                pendingSeekPlaylistUrl = null
             }
         }
     }
@@ -582,6 +673,7 @@ internal class MultiChannelMediaLoader(
     fun release() {
         if (!released.compareAndSet(false, true)) return
         pendingSeekTargetUrl = null
+        pendingSeekPlaylistUrl = null
         for (handle in inFlightPrefetches.values) {
             handle.cancel()
         }
@@ -601,6 +693,7 @@ internal class MultiChannelMediaLoader(
         manifestCache.clear()
         playlistSegments.clear()
         segmentLocations.clear()
+        prefetchSkipUntilMs.clear()
         hedgeScheduler.shutdownNow()
         hedgeExecutor.shutdownNow()
         backgroundExecutor.shutdownNow()
@@ -944,6 +1037,23 @@ internal class MultiChannelMediaLoader(
         }
     }
 
+    private fun markPrefetchSkipped(url: String, durationMs: Long) {
+        val until = if (durationMs == Long.MAX_VALUE) {
+            Long.MAX_VALUE
+        } else {
+            System.currentTimeMillis() + durationMs
+        }
+        prefetchSkipUntilMs[url] = until
+    }
+
+    private fun isPrefetchSkipped(url: String): Boolean {
+        val until = prefetchSkipUntilMs[url] ?: return false
+        if (until == Long.MAX_VALUE) return true
+        if (System.currentTimeMillis() < until) return true
+        prefetchSkipUntilMs.remove(url, until)
+        return false
+    }
+
     /**
      * Manifest 预热完成后，若播放器尚未请求任何分片，直接按断点续播时间预热首个目标分片（仅 1 片，不抢带宽）。
      */
@@ -958,6 +1068,7 @@ internal class MultiChannelMediaLoader(
         if (targetIndex !in segments.indices) return
         val targetUrl = segments[targetIndex].url
         if (Site.isMainSiteHost(targetUrl) ||
+            isPrefetchSkipped(targetUrl) ||
             readCachedSegment(targetUrl) != null ||
             diskCache?.hasSegment(targetUrl) == true
         ) return
@@ -996,8 +1107,7 @@ internal class MultiChannelMediaLoader(
     private fun schedulePrefetchIfIdle() {
         if (!enablePrefetch || released.get() || rateLimited.get()) return
         if (activeForegroundCount.get() > 0) return
-        val seekTarget = pendingSeekTargetUrl
-        if (seekTarget != null && inFlightPrefetches.containsKey(seekTarget)) return
+        if (pendingSeekTargetUrl != null) return
         if (inFlightPrefetches.isNotEmpty()) return
         val anchorUrl = lastRequestedSegmentUrl ?: return
         val location = segmentLocations[anchorUrl] ?: return
@@ -1007,7 +1117,7 @@ internal class MultiChannelMediaLoader(
             val targetIndex = location.index + offset
             if (targetIndex !in segments.indices) break
             val targetUrl = segments[targetIndex].url
-            if (Site.isMainSiteHost(targetUrl)) continue
+            if (Site.isMainSiteHost(targetUrl) || isPrefetchSkipped(targetUrl)) continue
             if (readCachedSegment(targetUrl) != null || diskCache?.hasSegment(targetUrl) == true) continue
             val channelIdx = MultiChannelOkHttpPool.nextChannelIndex(excluding = lastChannelIndex)
             if (startSinglePrefetch(targetUrl, location.playlistUrl, targetIndex, channelIdx, urgent = false)) {
@@ -1085,28 +1195,63 @@ internal class MultiChannelMediaLoader(
                 if (!resp.isSuccessful) {
                     val errBytes = readBoundedBytes(resp.body?.byteStream(), 16_384)
                     checkAndMarkRateLimit(resp.code, errBytes)
+                    markPrefetchSkipped(handle.url, FAILED_PREFETCH_COOLDOWN_MS)
                     handle.buffer.onHttpError(resp.code, resp.message, headersMap, errBytes)
                     return
                 }
                 val body = resp.body
                 if (body == null) {
+                    markPrefetchSkipped(handle.url, FAILED_PREFETCH_COOLDOWN_MS)
                     handle.buffer.markFailed(IOException("Empty response body"))
                     return
                 }
                 val contentLength = body.contentLength().let { if (it >= 0L) it else C.LENGTH_UNSET.toLong() }
+                if (contentLength > MAX_SINGLE_SEGMENT_CACHE_BYTES && !handle.attached.get()) {
+                    markPrefetchSkipped(handle.url, Long.MAX_VALUE)
+                    handle.cancel()
+                    return
+                }
                 handle.buffer.onResponseHeaders(resp.code, resp.message, headersMap, contentLength)
                 val stream = body.byteStream()
                 val readBuf = ByteArray(STREAM_BUFFER_BYTES)
-                while (!handle.cancelled.get() && !released.get()) {
-                    val n = stream.read(readBuf)
-                    if (n < 0) break
-                    if (n > 0) {
-                        totalBytes += n
-                        val stillCacheable = handle.buffer.appendChunk(readBuf, n)
-                        if (!stillCacheable && !handle.attached.get()) {
-                            handle.cancel()
-                            return
+                val metricSpec = if (prefetchTransferListener != null) {
+                    runCatching { Uri.parse(handle.url) }.getOrNull()?.let { DataSpec(it) }
+                } else {
+                    null
+                }
+                var metricStarted = false
+                if (prefetchTransferListener != null && metricSpec != null) {
+                    prefetchTransferListener.onTransferInitializing(prefetchMetricSource, metricSpec, true)
+                    prefetchTransferListener.onTransferStart(prefetchMetricSource, metricSpec, true)
+                    metricStarted = true
+                }
+                try {
+                    while (!handle.cancelled.get() && !released.get()) {
+                        val n = stream.read(readBuf)
+                        if (n < 0) break
+                        if (n > 0) {
+                            totalBytes += n
+                            if (metricStarted && prefetchTransferListener != null && metricSpec != null) {
+                                prefetchTransferListener.onBytesTransferred(prefetchMetricSource, metricSpec, true, n)
+                            }
+                            val stillCacheable = handle.buffer.appendChunk(
+                                bytes = readBuf,
+                                length = n,
+                                isAttached = { handle.attached.get() }
+                            )
+                            if (!stillCacheable && !handle.attached.get()) {
+                                markPrefetchSkipped(handle.url, Long.MAX_VALUE)
+                                handle.cancel()
+                                return
+                            }
                         }
+                    }
+                } finally {
+                    if (metricStarted && prefetchTransferListener != null && metricSpec != null) {
+                        prefetchTransferListener.onTransferEnd(prefetchMetricSource, metricSpec, true)
+                    }
+                    if (totalBytes > 0L) {
+                        onPrefetchNetworkSampleForTest?.invoke(handle.url, totalBytes)
                     }
                 }
                 if (handle.cancelled.get() || released.get()) {
@@ -1124,6 +1269,7 @@ internal class MultiChannelMediaLoader(
             if (handle.cancelled.get() || released.get()) {
                 handle.buffer.abort()
             } else {
+                markPrefetchSkipped(handle.url, FAILED_PREFETCH_COOLDOWN_MS)
                 MultiChannelOkHttpPool.markSlotSlow(activeChannelIdx)
                 handle.buffer.markFailed(e)
             }
@@ -1132,8 +1278,9 @@ internal class MultiChannelMediaLoader(
             inFlightPrefetches.remove(handle.url, handle)
             if (pendingSeekTargetUrl == handle.url) {
                 pendingSeekTargetUrl = null
+                pendingSeekPlaylistUrl = null
             }
-            if (!handle.attached.get()) {
+            if (!handle.attached.get() && !handle.cancelled.get() && !released.get()) {
                 schedulePrefetchIfIdle()
             }
         }
@@ -1172,7 +1319,11 @@ internal class MultiChannelMediaLoader(
         }.getOrDefault(ByteArray(0))
     }
 
-    private inner class MultiChannelDataSource : BaseDataSource(/* isNetwork= */ true) {
+    internal inner class MultiChannelDataSource : DataSource {
+        private val transferListeners = ArrayList<TransferListener>(1)
+        internal var transferIsNetworkLogForTest: MutableList<Boolean>? = null
+        private var activeDataSpec: DataSpec? = null
+        private var currentTransferIsNetwork = false
         private var opened = false
         private var currentUri: Uri? = null
         private var responseHeaders: Map<String, List<String>> = emptyMap()
@@ -1189,6 +1340,7 @@ internal class MultiChannelMediaLoader(
         private var directHedgeCancel: (() -> Unit)? = null
         private var directResponse: Response? = null
         private var directStream: InputStream? = null
+        private var directBytesRemaining: Long = C.LENGTH_UNSET.toLong()
         private var directChannelIdx: Int = -1
         private var directStartedMs: Long = 0L
         private var directBytesRead: Long = 0L
@@ -1197,6 +1349,41 @@ internal class MultiChannelMediaLoader(
 
         private val closed = AtomicBoolean(false)
         private val foregroundHeld = AtomicBoolean(false)
+
+        override fun addTransferListener(transferListener: TransferListener) {
+            if (!transferListeners.contains(transferListener)) {
+                transferListeners.add(transferListener)
+            }
+        }
+
+        private fun notifyTransferStart(dataSpec: DataSpec?, isNetwork: Boolean) {
+            activeDataSpec = dataSpec
+            currentTransferIsNetwork = isNetwork
+            transferIsNetworkLogForTest?.add(isNetwork)
+            if (dataSpec == null) return
+            for (i in 0 until transferListeners.size) {
+                transferListeners[i].onTransferInitializing(this, dataSpec, isNetwork)
+            }
+            for (i in 0 until transferListeners.size) {
+                transferListeners[i].onTransferStart(this, dataSpec, isNetwork)
+            }
+        }
+
+        private fun notifyBytesTransferred(count: Int) {
+            val spec = activeDataSpec ?: return
+            for (i in 0 until transferListeners.size) {
+                transferListeners[i].onBytesTransferred(this, spec, currentTransferIsNetwork, count)
+            }
+        }
+
+        private fun notifyTransferEnd() {
+            val spec = activeDataSpec ?: return
+            for (i in 0 until transferListeners.size) {
+                transferListeners[i].onTransferEnd(this, spec, currentTransferIsNetwork)
+            }
+            activeDataSpec = null
+            currentTransferIsNetwork = false
+        }
 
         private fun acquireForeground() {
             if (foregroundHeld.compareAndSet(false, true)) {
@@ -1217,50 +1404,68 @@ internal class MultiChannelMediaLoader(
         override fun getResponseHeaders(): Map<String, List<String>> = responseHeaders
 
         @Throws(IOException::class)
-        override fun open(dataSpec: DataSpec): Long {
-            closed.set(false)
-            currentUri = dataSpec.uri
-            val url = dataSpec.uri.toString()
-            transferInitializing(dataSpec)
+        override fun open(dataSpec: DataSpec): Long =
+            openWithParams(dataSpec, dataSpec.uri.toString(), dataSpec.position, dataSpec.length)
 
-            // 1. 合成多清晰度主播放列表：零延迟内存直出
+        @Throws(IOException::class)
+        internal fun openUrlForTest(
+            url: String,
+            position: Long = 0L,
+            length: Long = C.LENGTH_UNSET.toLong()
+        ): Long = openWithParams(null, url, position, length)
+
+        @Throws(IOException::class)
+        private fun openWithParams(
+            dataSpec: DataSpec?,
+            url: String,
+            position: Long,
+            length: Long
+        ): Long {
+            closed.set(false)
+            currentUri = dataSpec?.uri
+
+            // 1. 合成多清晰度主播放列表：零延迟内存直出（不计入网络带宽采样）
             if (url == syntheticMasterUrl && !filmSource.masterPlaylist.isNullOrEmpty()) {
                 val bytes = filmSource.masterPlaylist.toByteArray(Charsets.UTF_8)
                 responseHeaders = mapOf(
                     "Content-Type" to listOf("application/vnd.apple.mpegurl"),
                     "Content-Length" to listOf(bytes.size.toString())
                 )
-                return openFromMemory(dataSpec, bytes)
+                return openFromMemory(dataSpec, position, length, bytes)
             }
 
-            val isWholeRequest = dataSpec.position == 0L && dataSpec.length == C.LENGTH_UNSET.toLong()
+            val isWholeRequest = position == 0L && length == C.LENGTH_UNSET.toLong()
             val isManifest = isManifestUrl(url)
 
             // 2. Manifest 缓存命中或复用在途预热请求：彻底消除重复下载
             if (isManifest && isWholeRequest) {
                 manifestCache[url]?.let { cached ->
-                    cached.finalUrl?.let { currentUri = Uri.parse(it) }
+                    cached.finalUrl?.let { raw -> runCatching { Uri.parse(raw) }.getOrNull()?.let { currentUri = it } }
                     responseHeaders = cached.responseHeaders
-                    return openFromMemory(dataSpec, cached.data)
+                    return openFromMemory(dataSpec, position, length, cached.data)
                 }
                 inFlightManifests[url]?.let { pending ->
                     val outcome = awaitManifestFuture(pending)
-                    return applyManifestOutcome(dataSpec, outcome)
+                    return applyManifestOutcome(dataSpec, position, length, outcome)
                 }
                 val outcome = fetchManifestInternal(url, warmInitialTargetSegment = false)
-                return applyManifestOutcome(dataSpec, outcome)
+                return applyManifestOutcome(dataSpec, position, length, outcome)
             }
 
             val segmentLoc = if (!isManifest && isWholeRequest) segmentLocations[url] else null
-            if (url == pendingSeekTargetUrl) {
+            val activeSeekPlaylist = pendingSeekPlaylistUrl
+            if (url == pendingSeekTargetUrl ||
+                (segmentLoc != null && activeSeekPlaylist != null && segmentLoc.playlistUrl != activeSeekPlaylist)
+            ) {
                 pendingSeekTargetUrl = null
+                pendingSeekPlaylistUrl = null
             }
             if (segmentLoc != null) {
                 lastActivePlaylistUrl = segmentLoc.playlistUrl
                 cancelStalePrefetches(segmentLoc)
             }
 
-            // 3. 已预取完成的视频分片（内存或本地磁盘）命中：零等待直出并立即在空闲后台预取下一片
+            // 3. 已预取完成的视频分片（内存或本地磁盘）命中：零等待直出并立即在空闲后台预取下一片（不计入网络带宽采样）
             if (!isManifest && isWholeRequest) {
                 val cached = readCachedSegment(url) ?: diskCache?.readSegment(url)?.let { diskBytes ->
                     CachedSegment(
@@ -1274,7 +1479,7 @@ internal class MultiChannelMediaLoader(
                         lastRequestedSegmentUrl = url
                         lastChannelIndex = MultiChannelOkHttpPool.nextChannelIndex()
                     }
-                    val len = openFromMemory(dataSpec, cached.data)
+                    val len = openFromMemory(dataSpec, position, length, cached.data)
                     if (segmentLoc != null) {
                         schedulePrefetchIfIdle()
                     }
@@ -1282,7 +1487,7 @@ internal class MultiChannelMediaLoader(
                 }
             }
 
-            // 4. 命中在途预取：立即流式挂载（边下边吐），下载期间独占带宽不新开其他预取
+            // 4. 命中在途预取：立即流式挂载（边下边吐），仅在仍在真实拉流时计入网络带宽
             if (!isManifest && isWholeRequest) {
                 val inFlight = inFlightPrefetches[url]
                 if (inFlight != null && !inFlight.cancelled.get() && inFlight.attached.compareAndSet(false, true)) {
@@ -1307,19 +1512,13 @@ internal class MultiChannelMediaLoader(
                         if (meta.code !in 200..299) {
                             inFlight.attached.set(false)
                             releaseForeground()
-                            throw HttpDataSource.InvalidResponseCodeException(
-                                meta.code,
-                                meta.message,
-                                null,
-                                meta.headers,
-                                dataSpec,
-                                meta.errorBody
-                            )
+                            throw invalidResponseException(meta.code, meta.message, meta.headers, dataSpec, meta.errorBody)
                         }
                         attachedPrefetch = inFlight
                         streamingCursor = inFlight.buffer.openCursor()
                         opened = true
-                        transferStarted(dataSpec)
+                        // 在途预取可能已提前缓冲大量字节并跳过了首字节等待，统一按非直连上报避免虚高带宽估算
+                        notifyTransferStart(dataSpec, isNetwork = false)
                         return meta.contentLength
                     }
                 }
@@ -1333,10 +1532,11 @@ internal class MultiChannelMediaLoader(
                 acquireForeground()
             }
 
-            val rangeHeader = buildRangeHeader(dataSpec)
+            val rangeHeader = buildRangeHeader(position, length)
             directChannelIdx = channelIdx
             directStartedMs = System.currentTimeMillis()
             directBytesRead = 0L
+            directBytesRemaining = C.LENGTH_UNSET.toLong()
 
             val hedged = try {
                 executeWithTtfbHedge(
@@ -1367,7 +1567,7 @@ internal class MultiChannelMediaLoader(
             directChannelIdx = hedged.channelIndex
             directCall = winningCall
             directResponse = response
-            currentUri = Uri.parse(response.request.url.toString())
+            runCatching { Uri.parse(response.request.url.toString()) }.getOrNull()?.let { currentUri = it }
             responseHeaders = response.headers.toMultimap()
 
             if (!response.isSuccessful) {
@@ -1380,14 +1580,7 @@ internal class MultiChannelMediaLoader(
                 directResponse = null
                 releaseForeground()
                 checkAndMarkRateLimit(code, errBytes)
-                throw HttpDataSource.InvalidResponseCodeException(
-                    code,
-                    msg,
-                    null,
-                    responseHeaders,
-                    dataSpec,
-                    errBytes
-                )
+                throw invalidResponseException(code, msg, responseHeaders, dataSpec, errBytes)
             }
 
             val body = response.body ?: run {
@@ -1399,18 +1592,86 @@ internal class MultiChannelMediaLoader(
                 throw IOException("Empty HTTP response body")
             }
 
-            if (segmentLoc != null && diskCache != null && !Site.isMainSiteHost(url)) {
-                val expected = body.contentLength()
-                if (expected <= MAX_SINGLE_SEGMENT_CACHE_BYTES) {
-                    directCacheUrl = url
-                    directCacheOut = ByteArrayOutputStream(if (expected > 0L) expected.toInt() else 512 * 1024)
+            val rawStream = body.byteStream()
+            val serverLength = body.contentLength()
+            val skipBytes = if (response.code != 206 && position > 0L) position else 0L
+            if (skipBytes > 0L) {
+                if (serverLength in 0L until skipBytes) {
+                    closeDirectResourcesOnError(winningCall, response, rawStream)
+                    throw DataSourceException(PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE)
+                }
+                try {
+                    skipFully(rawStream, skipBytes)
+                } catch (e: IOException) {
+                    closeDirectResourcesOnError(winningCall, response, rawStream)
+                    throw e
                 }
             }
-            directStream = body.byteStream()
+
+            val availableFromServer = if (serverLength >= 0L) {
+                max(0L, serverLength - skipBytes)
+            } else {
+                C.LENGTH_UNSET.toLong()
+            }
+            directBytesRemaining = when {
+                length != C.LENGTH_UNSET.toLong() && availableFromServer != C.LENGTH_UNSET.toLong() ->
+                    min(length, availableFromServer)
+                length != C.LENGTH_UNSET.toLong() -> length
+                else -> availableFromServer
+            }
+
+            if (segmentLoc != null && isWholeRequest && skipBytes == 0L && diskCache != null && !Site.isMainSiteHost(url)) {
+                if (serverLength <= MAX_SINGLE_SEGMENT_CACHE_BYTES) {
+                    directCacheUrl = url
+                    directCacheOut = ByteArrayOutputStream(if (serverLength > 0L) serverLength.toInt() else 512 * 1024)
+                }
+            }
+            directStream = rawStream
             opened = true
-            transferStarted(dataSpec)
-            val contentLength = body.contentLength()
-            return if (contentLength >= 0L) contentLength else C.LENGTH_UNSET.toLong()
+            notifyTransferStart(dataSpec, isNetwork = true)
+            return directBytesRemaining
+        }
+
+        private fun invalidResponseException(
+            code: Int,
+            message: String?,
+            headers: Map<String, List<String>>,
+            dataSpec: DataSpec?,
+            errorBody: ByteArray
+        ): IOException {
+            return if (dataSpec != null) {
+                HttpDataSource.InvalidResponseCodeException(code, message, null, headers, dataSpec, errorBody)
+            } else {
+                IOException("HTTP $code ${message.orEmpty()}")
+            }
+        }
+
+        private fun closeDirectResourcesOnError(call: Call, response: Response, stream: InputStream) {
+            runCatching { stream.close() }
+            runCatching { response.close() }
+            activeCalls.remove(call)
+            directCall = null
+            directResponse = null
+            directStream = null
+            directBytesRemaining = C.LENGTH_UNSET.toLong()
+            releaseForeground()
+        }
+
+        @Throws(IOException::class)
+        private fun skipFully(stream: InputStream, bytesToSkip: Long) {
+            var remaining = bytesToSkip
+            val discardBuf = ByteArray(16 * 1024)
+            while (remaining > 0L) {
+                if (closed.get() || released.get()) {
+                    throw InterruptedIOException("DataSource closed while skipping bytes")
+                }
+                val readLen = min(remaining, discardBuf.size.toLong()).toInt()
+                val n = stream.read(discardBuf, 0, readLen)
+                if (n < 0) {
+                    throw DataSourceException(PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE)
+                }
+                remaining -= n
+            }
         }
 
         @Throws(IOException::class)
@@ -1430,19 +1691,23 @@ internal class MultiChannelMediaLoader(
         }
 
         @Throws(IOException::class)
-        private fun applyManifestOutcome(dataSpec: DataSpec, outcome: ManifestFetchOutcome): Long {
+        private fun applyManifestOutcome(
+            dataSpec: DataSpec?,
+            position: Long,
+            length: Long,
+            outcome: ManifestFetchOutcome
+        ): Long {
             return when (outcome) {
                 is ManifestFetchOutcome.Success -> {
-                    outcome.segment.finalUrl?.let { currentUri = Uri.parse(it) }
+                    outcome.segment.finalUrl?.let { raw -> runCatching { Uri.parse(raw) }.getOrNull()?.let { currentUri = it } }
                     responseHeaders = outcome.segment.responseHeaders
-                    openFromMemory(dataSpec, outcome.segment.data)
+                    openFromMemory(dataSpec, position, length, outcome.segment.data)
                 }
                 is ManifestFetchOutcome.HttpError -> {
                     responseHeaders = outcome.headers
-                    throw HttpDataSource.InvalidResponseCodeException(
+                    throw invalidResponseException(
                         outcome.code,
                         outcome.message,
-                        null,
                         outcome.headers,
                         dataSpec,
                         outcome.errorBody
@@ -1452,11 +1717,11 @@ internal class MultiChannelMediaLoader(
             }
         }
 
-        private fun openFromMemory(dataSpec: DataSpec, bytes: ByteArray): Long {
-            val start = dataSpec.position.toInt().coerceIn(0, bytes.size)
+        private fun openFromMemory(dataSpec: DataSpec?, position: Long, length: Long, bytes: ByteArray): Long {
+            val start = position.toInt().coerceIn(0, bytes.size)
             val remaining = bytes.size - start
-            val sliceLen = if (dataSpec.length != C.LENGTH_UNSET.toLong()) {
-                min(remaining.toLong(), dataSpec.length).toInt()
+            val sliceLen = if (length != C.LENGTH_UNSET.toLong()) {
+                min(remaining.toLong(), length).toInt()
             } else {
                 remaining
             }
@@ -1467,16 +1732,16 @@ internal class MultiChannelMediaLoader(
             }
             memoryPos = 0
             opened = true
-            transferStarted(dataSpec)
+            notifyTransferStart(dataSpec, isNetwork = false)
             return memoryBytes!!.size.toLong()
         }
 
-        private fun buildRangeHeader(dataSpec: DataSpec): String? {
-            if (dataSpec.position == 0L && dataSpec.length == C.LENGTH_UNSET.toLong()) return null
-            return if (dataSpec.length != C.LENGTH_UNSET.toLong()) {
-                "bytes=${dataSpec.position}-${dataSpec.position + dataSpec.length - 1}"
+        private fun buildRangeHeader(position: Long, length: Long): String? {
+            if (position == 0L && length == C.LENGTH_UNSET.toLong()) return null
+            return if (length != C.LENGTH_UNSET.toLong()) {
+                "bytes=$position-${position + length - 1}"
             } else {
-                "bytes=${dataSpec.position}-"
+                "bytes=$position-"
             }
         }
 
@@ -1490,7 +1755,7 @@ internal class MultiChannelMediaLoader(
                 val toCopy = min(remaining, length)
                 System.arraycopy(data, memoryPos, buffer, offset, toCopy)
                 memoryPos += toCopy
-                bytesTransferred(toCopy)
+                notifyBytesTransferred(toCopy)
                 return toCopy
             }
 
@@ -1500,28 +1765,30 @@ internal class MultiChannelMediaLoader(
                     releaseForeground()
                     return C.RESULT_END_OF_INPUT
                 }
-                if (n > 0) bytesTransferred(n)
+                if (n > 0) notifyBytesTransferred(n)
                 return n
             }
 
             val stream = directStream ?: return C.RESULT_END_OF_INPUT
-            val n = stream.read(buffer, offset, length)
+            if (directBytesRemaining == 0L) {
+                finishDirectRead()
+                return C.RESULT_END_OF_INPUT
+            }
+            val maxRead = if (directBytesRemaining != C.LENGTH_UNSET.toLong()) {
+                min(length.toLong(), directBytesRemaining).toInt()
+            } else {
+                length
+            }
+            val n = stream.read(buffer, offset, maxRead)
             if (n < 0) {
-                if (directChannelIdx >= 0) {
-                    recordChannelThroughput(directChannelIdx, directBytesRead, System.currentTimeMillis() - directStartedMs)
-                }
-                val cacheUrl = directCacheUrl
-                val cacheOut = directCacheOut
-                directCacheUrl = null
-                directCacheOut = null
-                if (cacheUrl != null && cacheOut != null && cacheOut.size() > 0) {
-                    diskCache?.writeSegmentAsync(cacheUrl, cacheOut.toByteArray())
-                }
-                releaseForeground()
+                finishDirectRead()
                 return C.RESULT_END_OF_INPUT
             }
             if (n > 0) {
                 directBytesRead += n
+                if (directBytesRemaining != C.LENGTH_UNSET.toLong()) {
+                    directBytesRemaining -= n
+                }
                 directCacheOut?.let { out ->
                     if (out.size() + n <= MAX_SINGLE_SEGMENT_CACHE_BYTES) {
                         out.write(buffer, offset, n)
@@ -1530,9 +1797,24 @@ internal class MultiChannelMediaLoader(
                         directCacheOut = null
                     }
                 }
-                bytesTransferred(n)
+                notifyBytesTransferred(n)
             }
             return n
+        }
+
+        private fun finishDirectRead() {
+            if (directChannelIdx >= 0) {
+                recordChannelThroughput(directChannelIdx, directBytesRead, System.currentTimeMillis() - directStartedMs)
+                directChannelIdx = -1
+            }
+            val cacheUrl = directCacheUrl
+            val cacheOut = directCacheOut
+            directCacheUrl = null
+            directCacheOut = null
+            if (cacheUrl != null && cacheOut != null && cacheOut.size() > 0) {
+                diskCache?.writeSegmentAsync(cacheUrl, cacheOut.toByteArray())
+            }
+            releaseForeground()
         }
 
         override fun close() {
@@ -1554,6 +1836,7 @@ internal class MultiChannelMediaLoader(
             directCacheUrl = null
             directCacheOut = null
             directChannelIdx = -1
+            directBytesRemaining = C.LENGTH_UNSET.toLong()
             runCatching { directStream?.close() }
             directStream = null
             runCatching { directResponse?.close() }
@@ -1569,13 +1852,14 @@ internal class MultiChannelMediaLoader(
             releaseForeground()
             if (opened) {
                 opened = false
-                transferEnded()
+                notifyTransferEnd()
             }
         }
     }
 
     companion object {
         private const val PREFETCH_AHEAD = 2
+        private const val FAILED_PREFETCH_COOLDOWN_MS = 60_000L
         private const val MANIFEST_HEDGE_DELAY_MS = 1_600L
         private const val URGENT_HEDGE_DELAY_MS = 1_800L
         private const val PREFETCH_HEDGE_DELAY_MS = 3_500L

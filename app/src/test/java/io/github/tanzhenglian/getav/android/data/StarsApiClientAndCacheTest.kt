@@ -17,6 +17,7 @@ import io.github.tanzhenglian.getav.android.web.FilmSource
 import io.github.tanzhenglian.getav.android.web.HlsManifestParser
 import io.github.tanzhenglian.getav.android.web.JsonFetchOutcome
 import io.github.tanzhenglian.getav.android.web.MediaPlaybackDecisions
+import io.github.tanzhenglian.getav.android.web.MultiChannelMediaLoader
 import io.github.tanzhenglian.getav.android.web.MultiChannelOkHttpPool
 import io.github.tanzhenglian.getav.android.web.NoRateLimitRetryLoadErrorHandlingPolicy
 import io.github.tanzhenglian.getav.android.web.PlaybackTimeline
@@ -26,7 +27,12 @@ import io.github.tanzhenglian.getav.android.web.SiteFetcher
 import io.github.tanzhenglian.getav.android.web.StreamingSegmentBuffer
 import io.github.tanzhenglian.getav.android.web.SubtitleTrack
 import io.github.tanzhenglian.getav.android.web.VideoDiskCache
+import java.io.BufferedReader
+import java.io.InputStreamReader
+import java.net.InetAddress
+import java.net.ServerSocket
 import java.util.Collections
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.serialization.json.Json
 import java.nio.file.Files
 import kotlinx.coroutines.Dispatchers
@@ -1212,6 +1218,440 @@ class StarsApiClientAndCacheTest {
             assertFalse("Deleted movie folder must not leave orphaned files", instantPauseDir.exists())
         } finally {
             tempRoot.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun streamingSegmentBufferEnforcesMemoryCapAndReleasesConsumedChunks() = runBlocking {
+        // 1. 未挂载状态下写入超过上限的数据必须立刻拒收，常驻内存绝不突破上限
+        val unattachedBuf = StreamingSegmentBuffer(maxCacheBytes = 256 * 1024)
+        val chunk64k = ByteArray(64 * 1024) { 3 }
+        repeat(4) {
+            assertTrue(unattachedBuf.appendChunk(chunk64k, chunk64k.size, isAttached = { false }))
+        }
+        assertFalse(unattachedBuf.appendChunk(chunk64k, chunk64k.size, isAttached = { false }))
+        assertTrue(
+            "Unattached buffer must not exceed maxCacheBytes",
+            unattachedBuf.retainedBytesForTest() <= 256 * 1024
+        )
+
+        // 2. 已挂载流式传输 4 MiB 通过 256 KiB 上限缓冲区：读完即释放，峰值常驻严格受控且字节完整
+        val streamBuf = StreamingSegmentBuffer(maxCacheBytes = 256 * 1024)
+        streamBuf.onResponseHeaders(200, "OK", emptyMap(), 4L * 1024L * 1024L)
+        val cursor = streamBuf.openCursor()
+        var peakRetained = 0
+        val writer = launch(Dispatchers.IO) {
+            repeat(64) { idx ->
+                val block = ByteArray(64 * 1024) { (idx and 0x7F).toByte() }
+                streamBuf.appendChunk(block, block.size, isAttached = { true })
+                peakRetained = maxOf(peakRetained, streamBuf.retainedBytesForTest())
+            }
+            streamBuf.markCompleted()
+        }
+        val readBuf = ByteArray(32 * 1024)
+        var totalRead = 0
+        while (true) {
+            val n = cursor.read(readBuf, 0, readBuf.size) { false }
+            if (n == C.RESULT_END_OF_INPUT) break
+            totalRead += n
+        }
+        writer.join()
+        assertEquals(4 * 1024 * 1024, totalRead)
+        assertTrue(
+            "Streaming buffer retained bytes must stay bounded (peak=$peakRetained)",
+            peakRetained <= 256 * 1024
+        )
+        assertEquals(0, streamBuf.retainedBytesForTest())
+        assertNull("Oversized segment must not snapshot into RAM cache", streamBuf.snapshotForCache())
+    }
+
+    @OptIn(UnstableApi::class)
+    @Test
+    fun multiChannelLoaderStopsPrefetchRetryLoopsReportsNetworkFlagsAndHandlesHttp200Range() = runBlocking {
+        val counts = ConcurrentHashMap<String, AtomicInteger>()
+        val server = ServerSocket(0, 32, InetAddress.getByName("127.0.0.1"))
+        val port = server.localPort
+        val baseUrl = "http://127.0.0.1:$port"
+        val rangePayload = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ".toByteArray()
+        val manifestBody = """
+            #EXTM3U
+            #EXT-X-VERSION:3
+            #EXT-X-TARGETDURATION:6
+            #EXTINF:6.0,
+            $baseUrl/seg0.ts
+            #EXTINF:6.0,
+            $baseUrl/seg404.ts
+            #EXTINF:6.0,
+            $baseUrl/segBig.ts
+            #EXTINF:6.0,
+            $baseUrl/seg500.ts
+        """.trimIndent().toByteArray()
+
+        val serverJob = launch(Dispatchers.IO) {
+            while (!server.isClosed) {
+                val socket = runCatching { server.accept() }.getOrNull() ?: break
+                launch(Dispatchers.IO) {
+                    socket.use { sock ->
+                        val reader = BufferedReader(InputStreamReader(sock.getInputStream()))
+                        val requestLine = reader.readLine() ?: return@use
+                        while (true) {
+                            val h = reader.readLine() ?: break
+                            if (h.isEmpty()) break
+                        }
+                        val path = requestLine.split(" ").getOrNull(1).orEmpty()
+                        counts.computeIfAbsent(path) { AtomicInteger(0) }.incrementAndGet()
+                        val out = sock.getOutputStream()
+                        fun send(status: String, declaredLen: Long, body: ByteArray) {
+                            val hdr = "HTTP/1.1 $status\r\nContent-Length: $declaredLen\r\nConnection: close\r\n\r\n"
+                            out.write(hdr.toByteArray(Charsets.US_ASCII))
+                            if (body.isNotEmpty()) out.write(body)
+                            out.flush()
+                        }
+                        when (path) {
+                            "/index.m3u8" -> send("200 OK", manifestBody.size.toLong(), manifestBody)
+                            "/seg0.ts" -> {
+                                val data = "segment-zero-ok".toByteArray()
+                                send("200 OK", data.size.toLong(), data)
+                            }
+                            "/seg404.ts" -> send("404 Not Found", 0L, ByteArray(0))
+                            "/seg500.ts" -> send("500 Internal Server Error", 0L, ByteArray(0))
+                            "/segBig.ts" -> send("200 OK", 9L * 1024L * 1024L, ByteArray(0))
+                            "/range200.mp4" -> send("200 OK", rangePayload.size.toLong(), rangePayload)
+                            else -> send("404 Not Found", 0L, ByteArray(0))
+                        }
+                    }
+                }
+            }
+        }
+
+        val source = FilmSource(
+            url = "$baseUrl/index.m3u8",
+            page = "https://example.invalid/watch",
+            userAgent = "TestUA",
+            isHls = true,
+            masterPlaylist = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1400000,RESOLUTION=1920x1080\n$baseUrl/index.m3u8\n"
+        )
+        val loader = MultiChannelMediaLoader(
+            filmSource = source,
+            syntheticMasterUrl = "https://getav-master.invalid/master.m3u8",
+            enablePrefetch = true,
+            diskCache = null,
+            cookieProvider = { null }
+        )
+        try {
+            val networkFlags = Collections.synchronizedList(mutableListOf<Boolean>())
+
+            // 1. 合成主播放列表与 Manifest 缓存命中必须上报 isNetwork = false
+            val ds = loader.createTestDataSource()
+            ds.transferIsNetworkLogForTest = networkFlags
+            ds.openUrlForTest("https://getav-master.invalid/master.m3u8")
+            ds.close()
+            ds.openUrlForTest("$baseUrl/index.m3u8")
+            ds.close()
+            assertEquals(listOf(false, false), networkFlags)
+
+            // 2. 直连读取 seg0（上报 isNetwork = true），随后触发预取 seg404 / segBig；等待 450ms 验证均仅请求 1 次不死循环
+            val segBuf = ByteArray(64)
+            ds.openUrlForTest("$baseUrl/seg0.ts")
+            val n0 = ds.read(segBuf, 0, segBuf.size)
+            assertEquals("segment-zero-ok", String(segBuf, 0, n0))
+            assertEquals(C.RESULT_END_OF_INPUT, ds.read(segBuf, 0, segBuf.size))
+            ds.close()
+            assertEquals(true, networkFlags.last())
+
+            delay(450L)
+            assertEquals("404 prefetch must not loop", 1, counts["/seg404.ts"]?.get() ?: 0)
+            assertEquals("Oversize 9MiB prefetch must not loop", 1, counts["/segBig.ts"]?.get() ?: 0)
+
+            // 2b. 连续 4 次快进定位到已跳过的 404 分片（7s）与 9 MiB 大分片（13s），绝不再重复触发后台预热
+            repeat(4) {
+                loader.prepareForSeek(7.0)
+                loader.prepareForSeek(13.0)
+            }
+            delay(250L)
+            assertEquals("Repeated seek to 404 segment must stay skipped", 1, counts["/seg404.ts"]?.get() ?: 0)
+            assertEquals("Repeated seek to 9MiB segment must stay skipped", 1, counts["/segBig.ts"]?.get() ?: 0)
+
+            // 3. 校验忽略 Range 返回 HTTP 200 时，正确跳过 position=10 并按 length=6 截断读取
+            val rangeLen = ds.openUrlForTest("$baseUrl/range200.mp4", position = 10L, length = 6L)
+            assertEquals(6L, rangeLen)
+            val sliceBuf = ByteArray(32)
+            val readTotal = ds.read(sliceBuf, 0, sliceBuf.size)
+            assertEquals(6, readTotal)
+            assertEquals("ABCDEF", String(sliceBuf, 0, readTotal))
+            assertEquals(C.RESULT_END_OF_INPUT, ds.read(sliceBuf, 0, sliceBuf.size))
+            ds.close()
+        } finally {
+            loader.release()
+            runCatching { server.close() }
+            serverJob.cancel()
+        }
+    }
+
+    @OptIn(UnstableApi::class)
+    @Test
+    fun crossQualitySeekCancelsAbandonedPrefetchAndPrefetchSamplesRealNetworkBytes() = runBlocking {
+        val hi1Started = AtomicBoolean(false)
+        val hi1CompletedFullWrite = AtomicBoolean(false)
+        val server = ServerSocket(0, 32, InetAddress.getByName("127.0.0.1"))
+        val port = server.localPort
+        val baseUrl = "http://127.0.0.1:$port"
+
+        val hiManifest = """
+            #EXTM3U
+            #EXT-X-VERSION:3
+            #EXTINF:6.0,
+            $baseUrl/hi0.ts
+            #EXTINF:6.0,
+            $baseUrl/hi1.ts
+        """.trimIndent().toByteArray()
+        val loManifest = """
+            #EXTM3U
+            #EXT-X-VERSION:3
+            #EXTINF:6.0,
+            $baseUrl/lo0.ts
+            #EXTINF:6.0,
+            $baseUrl/lo1.ts
+            #EXTINF:6.0,
+            $baseUrl/lo2.ts
+        """.trimIndent().toByteArray()
+
+        val serverJob = launch(Dispatchers.IO) {
+            while (!server.isClosed) {
+                val socket = runCatching { server.accept() }.getOrNull() ?: break
+                launch(Dispatchers.IO) {
+                    socket.use { sock ->
+                        val reader = BufferedReader(InputStreamReader(sock.getInputStream()))
+                        val requestLine = reader.readLine() ?: return@use
+                        while (true) {
+                            val h = reader.readLine() ?: break
+                            if (h.isEmpty()) break
+                        }
+                        val path = requestLine.split(" ").getOrNull(1).orEmpty()
+                        val out = sock.getOutputStream()
+                        fun send(body: ByteArray) {
+                            val hdr = "HTTP/1.1 200 OK\r\nContent-Length: ${body.size}\r\nConnection: close\r\n\r\n"
+                            out.write(hdr.toByteArray(Charsets.US_ASCII))
+                            out.write(body)
+                            out.flush()
+                        }
+                        when (path) {
+                            "/hi.m3u8" -> send(hiManifest)
+                            "/lo.m3u8" -> send(loManifest)
+                            "/hi0.ts" -> send("hi-zero".toByteArray())
+                            "/lo0.ts" -> send("lo-zero".toByteArray())
+                            "/lo1.ts" -> send("lo-one-ok".toByteArray())
+                            "/lo2.ts" -> send(ByteArray(32_768) { 5 })
+                            "/hi1.ts" -> {
+                                hi1Started.set(true)
+                                val chunk = ByteArray(4096) { 9 }
+                                val totalLen = chunk.size * 20
+                                val hdr = "HTTP/1.1 200 OK\r\nContent-Length: $totalLen\r\nConnection: close\r\n\r\n"
+                                runCatching {
+                                    out.write(hdr.toByteArray(Charsets.US_ASCII))
+                                    out.flush()
+                                    repeat(20) {
+                                        Thread.sleep(40L)
+                                        out.write(chunk)
+                                        out.flush()
+                                    }
+                                    hi1CompletedFullWrite.set(true)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        val source = FilmSource(
+            url = "$baseUrl/hi.m3u8",
+            page = "https://example.invalid/watch",
+            userAgent = "TestUA",
+            isHls = true,
+            masterPlaylist = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=5500000,RESOLUTION=1920x1080\n$baseUrl/hi.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=1100000,RESOLUTION=854x480\n$baseUrl/lo.m3u8\n"
+        )
+        val sampledPrefetches = ConcurrentHashMap<String, Long>()
+        val loader = MultiChannelMediaLoader(
+            filmSource = source,
+            syntheticMasterUrl = "https://getav-master.invalid/master.m3u8",
+            enablePrefetch = true,
+            diskCache = null,
+            cookieProvider = { null }
+        )
+        loader.onPrefetchNetworkSampleForTest = { url, bytes -> sampledPrefetches[url] = bytes }
+        try {
+            val ds = loader.createTestDataSource()
+            // 索引高低清两个播放列表，并先读取 hi0（建立 hi 为当前播放画质）
+            ds.openUrlForTest("$baseUrl/lo.m3u8")
+            ds.close()
+            ds.openUrlForTest("$baseUrl/hi.m3u8")
+            ds.close()
+            ds.openUrlForTest("$baseUrl/hi0.ts")
+            val buf = ByteArray(128)
+            while (ds.read(buf, 0, buf.size) != C.RESULT_END_OF_INPUT) {}
+            ds.close()
+
+            // 快进到 7s（按旧画质 hi 启动慢速 hi1 预热）
+            loader.prepareForSeek(7.0)
+            var waited = 0
+            while (!hi1Started.get() && waited < 1000) {
+                delay(20L)
+                waited += 20
+            }
+            assertTrue("hi1 seek prewarm should have started", hi1Started.get())
+
+            // 前台 Auto ABR 切到低清拉 lo1.ts：必须立刻取消废弃的高清 hi1 预热，不再继续完整下载
+            ds.openUrlForTest("$baseUrl/lo1.ts")
+            val nLo = ds.read(buf, 0, buf.size)
+            assertEquals("lo-one-ok", String(buf, 0, nLo))
+            assertEquals(C.RESULT_END_OF_INPUT, ds.read(buf, 0, buf.size))
+            ds.close()
+
+            delay(350L)
+            assertFalse("Abandoned hi1 prefetch must be cancelled on cross-quality seek", hi1CompletedFullWrite.get())
+            // lo1 下完后触发 lo2 预取，应记录到真实网络预取字节采样（32 KiB）
+            assertEquals(32_768L, sampledPrefetches["$baseUrl/lo2.ts"])
+        } finally {
+            loader.release()
+            runCatching { server.close() }
+            serverJob.cancel()
+        }
+    }
+
+    @Test
+    fun catalogAndFilmMediaJsDeclareCalibratedHighBitrates() {
+        val catalogFile = listOf(
+            File("src/main/assets/Catalog.js"),
+            File("app/src/main/assets/Catalog.js")
+        ).first { it.isFile }
+        val filmMediaFile = listOf(
+            File("src/main/assets/FilmMedia.js"),
+            File("app/src/main/assets/FilmMedia.js")
+        ).first { it.isFile }
+        for (js in listOf(catalogFile.readText(), filmMediaFile.readText())) {
+            assertTrue(js.contains("bandwidth: 12000000"))
+            assertTrue(js.contains("bandwidth: 5500000"))
+            assertTrue(js.contains("bandwidth: 2400000"))
+            assertTrue(js.contains("bandwidth: 1100000"))
+        }
+    }
+
+    @OptIn(UnstableApi::class)
+    @Test
+    fun seekCancelsStalePrefetchWithoutReFetchingCancelledSegmentAcross20Rounds() = runBlocking {
+        repeat(20) { round ->
+            val bRequests = AtomicInteger(0)
+            val bStarted = AtomicBoolean(false)
+            val server = ServerSocket(0, 32, InetAddress.getByName("127.0.0.1"))
+            val port = server.localPort
+            val baseUrl = "http://127.0.0.1:$port"
+            val manifest = """
+                #EXTM3U
+                #EXT-X-VERSION:3
+                #EXTINF:6.0,
+                $baseUrl/a.ts
+                #EXTINF:6.0,
+                $baseUrl/b.ts
+                #EXTINF:6.0,
+                $baseUrl/c.ts
+                #EXTINF:6.0,
+                $baseUrl/d.ts
+                #EXTINF:6.0,
+                $baseUrl/e.ts
+            """.trimIndent().toByteArray()
+
+            val serverJob = launch(Dispatchers.IO) {
+                while (!server.isClosed) {
+                    val socket = runCatching { server.accept() }.getOrNull() ?: break
+                    launch(Dispatchers.IO) {
+                        socket.use { sock ->
+                            val reader = BufferedReader(InputStreamReader(sock.getInputStream()))
+                            val reqLine = reader.readLine() ?: return@use
+                            while (true) {
+                                val h = reader.readLine() ?: break
+                                if (h.isEmpty()) break
+                            }
+                            val path = reqLine.split(" ").getOrNull(1).orEmpty()
+                            val out = sock.getOutputStream()
+                            fun send(body: ByteArray) {
+                                val hdr = "HTTP/1.1 200 OK\r\nContent-Length: ${body.size}\r\nConnection: close\r\n\r\n"
+                                out.write(hdr.toByteArray(Charsets.US_ASCII))
+                                out.write(body)
+                                out.flush()
+                            }
+                            when (path) {
+                                "/index.m3u8" -> send(manifest)
+                                "/a.ts" -> send("seg-a".toByteArray())
+                                "/e.ts" -> send("seg-e".toByteArray())
+                                "/b.ts" -> {
+                                    bRequests.incrementAndGet()
+                                    bStarted.set(true)
+                                    val chunk = ByteArray(1024) { 1 }
+                                    val hdr = "HTTP/1.1 200 OK\r\nContent-Length: ${chunk.size * 10}\r\nConnection: close\r\n\r\n"
+                                    runCatching {
+                                        out.write(hdr.toByteArray(Charsets.US_ASCII))
+                                        out.flush()
+                                        repeat(10) {
+                                            Thread.sleep(25L)
+                                            out.write(chunk)
+                                            out.flush()
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            val source = FilmSource(
+                url = "$baseUrl/index.m3u8",
+                page = "https://example.invalid/watch",
+                userAgent = "TestUA",
+                isHls = true
+            )
+            val loader = MultiChannelMediaLoader(
+                filmSource = source,
+                syntheticMasterUrl = "https://getav-master.invalid/master.m3u8",
+                enablePrefetch = true,
+                diskCache = null,
+                cookieProvider = { null }
+            )
+            try {
+                val ds = loader.createTestDataSource()
+                ds.openUrlForTest("$baseUrl/index.m3u8")
+                ds.close()
+
+                // 读取 A，触发后台预取 B
+                val buf = ByteArray(64)
+                ds.openUrlForTest("$baseUrl/a.ts")
+                while (ds.read(buf, 0, buf.size) != C.RESULT_END_OF_INPUT) {}
+                ds.close()
+
+                var waited = 0
+                while (!bStarted.get() && waited < 500) {
+                    delay(5L)
+                    waited += 5
+                }
+                assertTrue("round=$round: B prefetch should start", bStarted.get())
+
+                // 从 A 直接快进到 E（25s），并在 20ms 后前台打开 E（复现 Codex 20/20 触发窗口）
+                loader.prepareForSeek(25.0)
+                delay(20L)
+                ds.openUrlForTest("$baseUrl/e.ts")
+                val n = ds.read(buf, 0, buf.size)
+                assertEquals("seg-e", String(buf, 0, n))
+                assertEquals(C.RESULT_END_OF_INPUT, ds.read(buf, 0, buf.size))
+                ds.close()
+
+                delay(30L)
+                assertEquals("round=$round: cancelled B must never be re-fetched", 1, bRequests.get())
+            } finally {
+                loader.release()
+                runCatching { server.close() }
+                serverJob.cancel()
+            }
         }
     }
 }

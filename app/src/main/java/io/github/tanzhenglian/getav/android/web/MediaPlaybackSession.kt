@@ -358,7 +358,7 @@ class MediaPlaybackSession(
     private val _videoQualityOptions = MutableStateFlow<List<VideoQualityOption>>(emptyList())
     val videoQualityOptions: StateFlow<List<VideoQualityOption>> = _videoQualityOptions.asStateFlow()
 
-    private val _selectedQuality = MutableStateFlow<VideoQualitySelection>(VideoQualitySelection.Highest)
+    private val _selectedQuality = MutableStateFlow<VideoQualitySelection>(VideoQualitySelection.Auto)
     val selectedQuality: StateFlow<VideoQualitySelection> = _selectedQuality.asStateFlow()
 
     private val _activeVideoHeight = MutableStateFlow<Int?>(null)
@@ -371,6 +371,7 @@ class MediaPlaybackSession(
     val downloadableVariants: StateFlow<List<OfflineQualityVariant>> = _downloadableVariants.asStateFlow()
 
     private val trackSelector: DefaultTrackSelector
+    private val bandwidthMeter: DefaultBandwidthMeter
     val player: ExoPlayer
 
     private var active = false
@@ -410,10 +411,10 @@ class MediaPlaybackSession(
                 buildUponParameters()
                     .setMaxVideoSize(Int.MAX_VALUE, Int.MAX_VALUE)
                     .setMaxVideoBitrate(Int.MAX_VALUE)
-                    .setForceHighestSupportedBitrate(true)
+                    .setForceHighestSupportedBitrate(false)
             )
         }
-        val bandwidthMeter = DefaultBandwidthMeter.Builder(appContext)
+        bandwidthMeter = DefaultBandwidthMeter.Builder(appContext)
             .setInitialBitrateEstimate(INITIAL_BITRATE_BPS)
             .build()
 
@@ -1048,7 +1049,8 @@ class MediaPlaybackSession(
             initialResumeSeconds = initialResumeSec,
             enablePrefetch = excerptLengthSec == null,
             diskCache = if (excerptLengthSec == null) VideoDiskCache.getInstance(appContext) else null,
-            bypassManifestDiskCache = bypassManifest
+            bypassManifestDiskCache = bypassManifest,
+            prefetchTransferListener = bandwidthMeter.transferListener
         )
         activeMediaLoader = dataSourceFactory
         dataSourceFactory.warmupPrimaryManifest()
@@ -1118,6 +1120,9 @@ class MediaPlaybackSession(
                 val nowBuffered = player.bufferedPosition
                 if (nowPos > startPos + 250L || nowBuffered > startBuffered + 250L) {
                     armBufferingTimeout()
+                } else if (offlineRecordContext != null) {
+                    lastFailure = "离线缓冲超时"
+                    showError("离线影片缓冲超时，请尝试重新载入或重新缓存。", preserveOffline = true)
                 } else {
                     recoverGeneric("缓冲连续 15 秒没有进展")
                 }
@@ -1172,6 +1177,10 @@ class MediaPlaybackSession(
 
     private fun recoverGeneric(detail: String) {
         lastFailure = detail
+        if (offlineRecordContext != null) {
+            showError("离线影片播放异常，请尝试重新载入或重新缓存。", preserveOffline = true)
+            return
+        }
         if (renewals < 2) {
             renewals++
             reloadSource()
@@ -1233,6 +1242,9 @@ class MediaPlaybackSession(
         }
         player.seekTo(targetMs)
         _timeline.value = tl.copy(elapsed = clamped)
+        if (wantsPlayback) {
+            armBufferingTimeout()
+        }
     }
 
     fun skip(deltaSeconds: Int) {
@@ -1293,6 +1305,7 @@ class MediaPlaybackSession(
             if (player.playbackState == Player.STATE_BUFFERING) {
                 _buffering.value = true
                 _status.value = "正在缓冲"
+                armBufferingTimeout()
             }
             player.playWhenReady = true
             player.play()
@@ -1381,7 +1394,7 @@ class MediaPlaybackSession(
         _videoQualityOptions.value = emptyList()
         _activeVideoHeight.value = null
         if (_selectedQuality.value is VideoQualitySelection.Fixed) {
-            _selectedQuality.value = VideoQualitySelection.Highest
+            _selectedQuality.value = VideoQualitySelection.Auto
         }
         applyTrackSelectionParameters(_selectedQuality.value)
         _playing.value = false
