@@ -554,12 +554,16 @@ fun MineScreen(
                                                     modifier = Modifier
                                                         .fillMaxWidth()
                                                         .clickable {
-                                                            offlineDownloads.startDownload(
-                                                                film = pending.film,
-                                                                variant = variant,
-                                                                media = pending.media,
-                                                                pageUrl = pending.pageUrl
-                                                            )
+                                                            if (!offlineDownloads.hasEnoughFreeStorage()) {
+                                                                historyDownloadNotice = OfflineDownloadManager.LOW_STORAGE_NOTICE
+                                                            } else {
+                                                                offlineDownloads.startDownload(
+                                                                    film = pending.film,
+                                                                    variant = variant,
+                                                                    media = pending.media,
+                                                                    pageUrl = pending.pageUrl
+                                                                )
+                                                            }
                                                             pendingHistoryDownload = null
                                                         }
                                                         .padding(horizontal = 12.dp, vertical = 7.dp),

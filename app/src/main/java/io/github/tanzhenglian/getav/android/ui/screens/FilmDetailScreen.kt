@@ -203,6 +203,10 @@ fun FilmDetailScreen(
     var playingOffline by remember(resolvedUrl) { mutableStateOf(false) }
 
     fun beginOfflineDownload(variant: OfflineQualityVariant) {
+        if (!offlineDownloads.hasEnoughFreeStorage()) {
+            downloadNotice = OfflineDownloadManager.LOW_STORAGE_NOTICE
+            return
+        }
         val ctx = playback.activeDownloadContext()
         val ssr = metadata?.media
         val fallbackSubtitle = ssr?.subtitles?.firstOrNull()?.let {

@@ -364,7 +364,8 @@ class OfflineDownloadManager internal constructor(
     private val defaultUserAgentProvider: () -> String,
     private val cookieProvider: (String) -> String?,
     private val bytesFetcher: suspend (url: String, source: FilmSource) -> FetchedOfflineBytes,
-    private val subtitleFetcher: (suspend (url: String, source: FilmSource) -> FetchedOfflineBytes)? = null
+    private val subtitleFetcher: (suspend (url: String, source: FilmSource) -> FetchedOfflineBytes)? = null,
+    private val usableSpaceProvider: (File) -> Long = { dir -> dir.usableSpace }
 ) {
     private val json = Json {
         ignoreUnknownKeys = true
@@ -410,6 +411,19 @@ class OfflineDownloadManager internal constructor(
     }
 
     fun totalDiskBytes(): Long = _records.value.sumOf { it.downloadedBytes }
+
+    fun hasEnoughFreeStorage(extraBytes: Long = 0L): Boolean {
+        ensureRootDir()
+        val available = runCatching { usableSpaceProvider(rootDir) }.getOrDefault(-1L)
+        if (available < 0L) return true
+        return available - extraBytes >= MIN_FREE_STORAGE_BYTES
+    }
+
+    private fun ensureEnoughStorage(extraBytes: Long = 0L) {
+        if (!hasEnoughFreeStorage(extraBytes)) {
+            throw InsufficientStorageException()
+        }
+    }
 
     fun startDownload(
         film: Film,
@@ -544,6 +558,7 @@ class OfflineDownloadManager internal constructor(
                 if (rec.status == OfflineDownloadStatus.DOWNLOADING) {
                     rec.copy(
                         status = OfflineDownloadStatus.PAUSED,
+                        errorMessage = null,
                         updatedAtMs = System.currentTimeMillis()
                     )
                 } else {
@@ -735,6 +750,7 @@ class OfflineDownloadManager internal constructor(
         subtitle: SubtitleTrack?
     ) {
         try {
+            ensureEnoughStorage()
             val (manifestText, baseUrl) = fetchResolvedMediaPlaylist(playlistUrl, source)
             coroutineContext.ensureActive()
 
@@ -773,6 +789,8 @@ class OfflineDownloadManager internal constructor(
             executePlan(filmKey = filmKey, myJob = myJob, folderDir = folderDir, plan = plan)
         } catch (e: CancellationException) {
             throw e
+        } catch (_: InsufficientStorageException) {
+            markPausedForLowStorageIfCurrent(filmKey, myJob)
         } catch (e: Exception) {
             markFailedIfCurrent(filmKey, myJob, e.message ?: "离线缓存失败，请稍后重试")
         } finally {
@@ -834,6 +852,7 @@ class OfflineDownloadManager internal constructor(
             }
 
             // 1. 下载 AES-128 密钥与 fMP4 初始化段（如有）
+            ensureEnoughStorage()
             for (asset in plan.keyAssets + plan.mapAssets) {
                 coroutineContext.ensureActive()
                 val target = File(folderDir, asset.fileName)
@@ -841,6 +860,7 @@ class OfflineDownloadManager internal constructor(
                     val data = diskCache?.readSegment(asset.remoteUrl)
                         ?: bytesFetcher(asset.remoteUrl, source).data
                     coroutineContext.ensureActive()
+                    ensureEnoughStorage(data.size.toLong())
                     writeAtomically(target, data)
                 }
             }
@@ -952,6 +972,7 @@ class OfflineDownloadManager internal constructor(
                                         val data = diskCache?.readSegment(remoteUrl)
                                             ?: bytesFetcher(remoteUrl, source).data
                                         coroutineContext.ensureActive()
+                                        ensureEnoughStorage(data.size.toLong())
                                         writeAtomically(targetFile, data)
                                         verifiedSizes[segIdx] = data.size.toLong()
 
@@ -1019,10 +1040,30 @@ class OfflineDownloadManager internal constructor(
         } catch (e: CancellationException) {
             synchronized(stateLock) { saveIndexLocked() }
             throw e
+        } catch (_: InsufficientStorageException) {
+            markPausedForLowStorageIfCurrent(filmKey, myJob)
         } catch (e: Exception) {
             markFailedIfCurrent(filmKey, myJob, e.message ?: "离线缓存失败，请稍后重试")
         } finally {
             activeJobs.remove(filmKey, myJob)
+        }
+    }
+
+    private fun markPausedForLowStorageIfCurrent(filmKey: String, myJob: Job) {
+        synchronized(stateLock) {
+            if (activeJobs[filmKey] !== myJob) return
+            mutateLocked(filmKey) { rec ->
+                if (rec.status == OfflineDownloadStatus.DOWNLOADING) {
+                    rec.copy(
+                        status = OfflineDownloadStatus.PAUSED,
+                        errorMessage = LOW_STORAGE_MESSAGE,
+                        updatedAtMs = System.currentTimeMillis()
+                    )
+                } else {
+                    rec
+                }
+            }
+            saveIndexLocked()
         }
     }
 
@@ -1126,7 +1167,12 @@ class OfflineDownloadManager internal constructor(
 
     private class OfflineDownloadException(message: String) : IOException(message)
 
+    private class InsufficientStorageException : IOException(LOW_STORAGE_MESSAGE)
+
     companion object {
+        const val MIN_FREE_STORAGE_BYTES = 1L * 1024L * 1024L * 1024L
+        const val LOW_STORAGE_MESSAGE = "设备剩余空间不足 1 GB，已暂停离线缓存"
+        const val LOW_STORAGE_NOTICE = "设备剩余空间不足 1 GB，请清理部分存储空间后再离线缓存。"
         private const val MAX_CONCURRENT_FILMS = 2
         private const val MAX_CONCURRENT_SEGMENTS = 2
         private const val MAX_FETCH_ATTEMPTS = 3

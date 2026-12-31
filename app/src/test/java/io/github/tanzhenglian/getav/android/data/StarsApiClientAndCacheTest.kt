@@ -57,6 +57,7 @@ import java.io.File
 import java.io.IOException
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 
 class StarsApiClientAndCacheTest {
 
@@ -2356,6 +2357,77 @@ class StarsApiClientAndCacheTest {
                 runCatching { server.close() }
                 serverJob.cancel()
             }
+        } finally {
+            tmpDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun offlineDownload_autoPausesWhenFreeStorageBelow1GbAndResumesAfterSpaceFreed() = runBlocking {
+        val tmpDir = Files.createTempDirectory("getav-low-storage-test").toFile()
+        val playlist = "#EXTM3U\n#EXTINF:5,\na.ts\n#EXTINF:5,\nb.ts\n#EXT-X-ENDLIST\n".toByteArray(Charsets.UTF_8)
+        val segABytes = "seg-a-bytes".toByteArray(Charsets.UTF_8)
+        val segBBytes = "seg-b-bytes".toByteArray(Charsets.UTF_8)
+        val simulatedFreeBytes = AtomicLong(2L * 1024L * 1024L * 1024L)
+        val dropSpaceOnce = AtomicBoolean(true)
+        val segAFetches = AtomicInteger(0)
+
+        val manager = OfflineDownloadManager(
+            rootDir = tmpDir,
+            diskCache = null,
+            defaultUserAgentProvider = { "TestUA" },
+            cookieProvider = { null },
+            bytesFetcher = { url, _ ->
+                when {
+                    url.endsWith(".m3u8") -> FetchedOfflineBytes(playlist, url)
+                    url.endsWith("a.ts") -> {
+                        segAFetches.incrementAndGet()
+                        FetchedOfflineBytes(segABytes, url)
+                    }
+                    url.endsWith("b.ts") -> {
+                        // 首次下载第 2 片时模拟设备剩余空间跌破 1 GB
+                        if (dropSpaceOnce.compareAndSet(true, false)) {
+                            simulatedFreeBytes.set(500L * 1024L * 1024L)
+                        }
+                        FetchedOfflineBytes(segBBytes, url)
+                    }
+                    else -> throw IOException("Unexpected $url")
+                }
+            },
+            usableSpaceProvider = { simulatedFreeBytes.get() }
+        )
+        try {
+            assertTrue(manager.hasEnoughFreeStorage())
+            val film = Film(url = "https://getav.live/zh/videos/low-001", title = "LOW-001")
+            val variant = OfflineQualityVariant("https://cdn.example.org/p.m3u8", "480p", "480p", 480, 1_100_000)
+            manager.startDownload(
+                film = film,
+                variant = variant,
+                source = FilmSource(variant.url, film.url, "UA", isHls = true),
+                subtitle = null
+            )
+            manager.awaitJobForTest(film.libraryKey)
+
+            val paused = manager.recordFor(film)
+            assertNotNull(paused)
+            assertEquals(OfflineDownloadStatus.PAUSED, paused?.status)
+            assertEquals(OfflineDownloadManager.LOW_STORAGE_MESSAGE, paused?.errorMessage)
+            assertFalse(manager.hasEnoughFreeStorage())
+            val movieDir = File(tmpDir, OfflineDownloadRules.folderNameFor(film.libraryKey))
+            assertTrue(File(movieDir, "manifest_source.json").isFile)
+            assertFalse("seg-1.ts must not be written when free space < 1 GB", File(movieDir, "seg-1.ts").exists())
+
+            // 释放空间后继续下载：自动清除提示、复用已下分片并顺利完成
+            simulatedFreeBytes.set(2L * 1024L * 1024L * 1024L)
+            assertTrue(manager.hasEnoughFreeStorage())
+            manager.resume(film.libraryKey)
+            manager.awaitJobForTest(film.libraryKey)
+
+            val done = manager.completedRecord(film.libraryKey)
+            assertNotNull(done)
+            assertEquals(OfflineDownloadStatus.COMPLETED, done?.status)
+            assertNull(done?.errorMessage)
+            assertEquals(2, done?.completedSegments)
         } finally {
             tmpDir.deleteRecursively()
         }

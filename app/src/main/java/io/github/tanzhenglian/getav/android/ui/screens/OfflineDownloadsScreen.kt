@@ -314,9 +314,11 @@ private fun OfflineRecordRow(
                 }
                 OfflineDownloadStatus.PAUSED -> {
                     Text(
-                        text = "已暂停 $pct%（${record.completedSegments}/${record.totalSegments} 片）",
+                        text = record.errorMessage ?: "已暂停 $pct%（${record.completedSegments}/${record.totalSegments} 片）",
                         fontSize = 12.sp,
-                        color = OfflineOrange
+                        color = OfflineOrange,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
                 OfflineDownloadStatus.FAILED -> {
