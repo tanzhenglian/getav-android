@@ -333,7 +333,7 @@ internal class StreamingSegmentBuffer(
                 throw InterruptedIOException("DataSource closed")
             }
             failure?.let { throw it }
-            if (aborted && responseCode !in 200..299) {
+            if (aborted) {
                 throw InterruptedIOException("Prefetch aborted")
             }
             return ResponseMeta(
@@ -397,7 +397,8 @@ internal class StreamingSegmentBuffer(
 
 internal data class CachedSegment(
     val responseHeaders: Map<String, List<String>>,
-    val data: ByteArray
+    val data: ByteArray,
+    val finalUrl: String? = null
 )
 
 /**
@@ -415,6 +416,7 @@ internal class MultiChannelMediaLoader(
     private val initialResumeSeconds: Double = 0.0,
     private val enablePrefetch: Boolean = true,
     private val diskCache: VideoDiskCache? = null,
+    private val bypassManifestDiskCache: Boolean = false,
     private val cookieProvider: (String) -> String? = { url ->
         runCatching { CookieManager.getInstance().getCookie(url) }.getOrNull()
     }
@@ -509,7 +511,7 @@ internal class MultiChannelMediaLoader(
     fun warmupPrimaryManifest() {
         if (!enablePrefetch || released.get() || rateLimited.get() || !filmSource.isHls) return
         val targetUrl = filmSource.url
-        if (targetUrl.isBlank() || Site.allows(targetUrl)) return
+        if (targetUrl.isBlank() || Site.isMainSiteHost(targetUrl)) return
         if (manifestCache.containsKey(targetUrl) || inFlightManifests.containsKey(targetUrl)) return
         val future = CompletableFuture<ManifestFetchOutcome>()
         if (inFlightManifests.putIfAbsent(targetUrl, future) != null) return
@@ -543,11 +545,8 @@ internal class MultiChannelMediaLoader(
         // 立刻清理远离新目标位置的旧预取（避免旧位置下载继续占带宽）
         cancelStalePrefetches(SegmentLocation(playlistUrl, targetIndex))
 
-        // 若目标分片已在内存或磁盘中则直接命中，无需重复下载
-        if (Site.allows(targetUrl) ||
-            readCachedSegment(targetUrl) != null ||
-            diskCache?.readSegment(targetUrl) != null
-        ) {
+        // 若目标分片已在内存或在途预取中则直接复用，磁盘存在检查放入后台线程避免主线程 I/O
+        if (Site.isMainSiteHost(targetUrl) || readCachedSegment(targetUrl) != null) {
             if (pendingSeekTargetUrl == targetUrl) {
                 pendingSeekTargetUrl = null
             }
@@ -555,17 +554,29 @@ internal class MultiChannelMediaLoader(
         }
         if (inFlightPrefetches.containsKey(targetUrl)) return
 
-        val channelIdx = MultiChannelOkHttpPool.nextChannelIndex(excluding = lastChannelIndex)
-        lastRequestedSegmentUrl = targetUrl
-        lastActivePlaylistUrl = playlistUrl
-        lastChannelIndex = channelIdx
-        startSinglePrefetch(
-            url = targetUrl,
-            playlistUrl = playlistUrl,
-            segmentIndex = targetIndex,
-            channelIndex = channelIdx,
-            urgent = true
-        )
+        runCatching {
+            backgroundExecutor.execute {
+                if (released.get() || rateLimited.get() || pendingSeekTargetUrl != targetUrl) return@execute
+                if (readCachedSegment(targetUrl) != null || diskCache?.hasSegment(targetUrl) == true) {
+                    if (pendingSeekTargetUrl == targetUrl) {
+                        pendingSeekTargetUrl = null
+                    }
+                    return@execute
+                }
+                if (inFlightPrefetches.containsKey(targetUrl)) return@execute
+                val channelIdx = MultiChannelOkHttpPool.nextChannelIndex(excluding = lastChannelIndex)
+                lastRequestedSegmentUrl = targetUrl
+                lastActivePlaylistUrl = playlistUrl
+                lastChannelIndex = channelIdx
+                startSinglePrefetch(
+                    url = targetUrl,
+                    playlistUrl = playlistUrl,
+                    segmentIndex = targetIndex,
+                    channelIndex = channelIdx,
+                    urgent = true
+                )
+            }
+        }
     }
 
     fun release() {
@@ -676,21 +687,23 @@ internal class MultiChannelMediaLoader(
         if (released.get()) {
             return ManifestFetchOutcome.Failed(InterruptedIOException("Loader released"))
         }
-        // 优先命中本地磁盘缓存（6 小时有效），重进影片/断点续播 0 延迟拿播放列表
-        diskCache?.readManifest(url)?.let { diskBytes ->
-            val cleanHeaders = mapOf(
-                "Content-Type" to listOf("application/vnd.apple.mpegurl"),
-                "Content-Length" to listOf(diskBytes.size.toString())
-            )
-            val cached = CachedSegment(cleanHeaders, diskBytes)
-            if (diskBytes.size <= MAX_MANIFEST_CACHE_BYTES && manifestCache.size < MAX_CACHED_MANIFESTS) {
-                manifestCache[url] = cached
+        // 优先命中本地磁盘缓存（6 小时有效；刷新重载时跳过以避免复用过期签名）
+        if (!bypassManifestDiskCache) {
+            diskCache?.readManifest(url)?.let { diskBytes ->
+                val cleanHeaders = mapOf(
+                    "Content-Type" to listOf("application/vnd.apple.mpegurl"),
+                    "Content-Length" to listOf(diskBytes.size.toString())
+                )
+                val cached = CachedSegment(cleanHeaders, diskBytes, finalUrl = url)
+                if (diskBytes.size <= MAX_MANIFEST_CACHE_BYTES && manifestCache.size < MAX_CACHED_MANIFESTS) {
+                    manifestCache[url] = cached
+                }
+                val segments = indexManifestSegments(url, url, diskBytes)
+                if (warmInitialTargetSegment && segments.isNotEmpty()) {
+                    scheduleInitialTargetSegmentWarmup(url, segments, MultiChannelOkHttpPool.nextChannelIndex())
+                }
+                return ManifestFetchOutcome.Success(cached)
             }
-            val segments = indexManifestSegments(url, url, diskBytes)
-            if (warmInitialTargetSegment && segments.isNotEmpty()) {
-                scheduleInitialTargetSegmentWarmup(url, segments, MultiChannelOkHttpPool.nextChannelIndex())
-            }
-            return ManifestFetchOutcome.Success(cached)
         }
         val channelIdx = MultiChannelOkHttpPool.nextChannelIndex()
         val startedMs = System.currentTimeMillis()
@@ -722,11 +735,14 @@ internal class MultiChannelMediaLoader(
                     "Content-Type" to listOf("application/vnd.apple.mpegurl"),
                     "Content-Length" to listOf(bytes.size.toString())
                 )
-                val cached = CachedSegment(cleanHeaders, bytes)
+                val cached = CachedSegment(cleanHeaders, bytes, finalUrl = finalUrl)
                 if (bytes.size <= MAX_MANIFEST_CACHE_BYTES && manifestCache.size < MAX_CACHED_MANIFESTS) {
                     manifestCache[url] = cached
                 }
-                diskCache?.writeManifestAsync(url, bytes)
+                // 若发生跨域/跨目录重定向，避免把未记录重定向基准的原始播放列表落盘导致相对路径 404
+                if (finalUrl == url) {
+                    diskCache?.writeManifestAsync(url, bytes)
+                }
                 val segments = indexManifestSegments(url, finalUrl, bytes)
                 runCatching { Log.i("GetAV", "MultiChannel manifest loaded: bytes=${bytes.size} indexed=${segments.size}") }
                 if (warmInitialTargetSegment && segments.isNotEmpty()) {
@@ -766,7 +782,7 @@ internal class MultiChannelMediaLoader(
         onRegisterCancel: ((() -> Unit)?) -> Unit = {}
     ): HedgedHttpResponse {
         val request = buildRequest(url, rangeHeader)
-        val allowHedge = !Site.allows(url) && !rateLimited.get() && !released.get()
+        val allowHedge = !Site.isMainSiteHost(url) && !rateLimited.get() && !released.get()
         if (!allowHedge) {
             val call = MultiChannelOkHttpPool.clientAt(primaryChannel).newCall(request)
             onActiveCall(call)
@@ -881,6 +897,10 @@ internal class MultiChannelMediaLoader(
         if (primaryWorker.isFailure) {
             hedgeTimer?.cancel(false)
             onRegisterCancel(null)
+            if (released.get() || isClosed()) {
+                activeCalls.remove(primaryCall)
+                throw InterruptedIOException("Loader released")
+            }
             return try {
                 HedgedHttpResponse(primaryCall, primaryCall.execute(), primaryChannel)
             } catch (e: IOException) {
@@ -889,16 +909,25 @@ internal class MultiChannelMediaLoader(
             }
         }
 
+        fun closeWinnerIfRaced() {
+            if (winner.isDone && !winner.isCompletedExceptionally) {
+                runCatching { winner.getNow(null) }.getOrNull()?.let { won ->
+                    runCatching { won.response.close() }
+                    activeCalls.remove(won.call)
+                }
+            }
+        }
+
         return try {
             winner.get(20L, TimeUnit.SECONDS)
         } catch (e: InterruptedException) {
             Thread.currentThread().interrupt()
-            primaryCall.cancel()
-            hedgeCallRef.get()?.cancel()
+            cancelAll()
+            closeWinnerIfRaced()
             throw InterruptedIOException("Interrupted while awaiting hedged HTTP response")
         } catch (e: TimeoutException) {
-            primaryCall.cancel()
-            hedgeCallRef.get()?.cancel()
+            cancelAll()
+            closeWinnerIfRaced()
             throw IOException("Timed out waiting for CDN response", e)
         } catch (e: ExecutionException) {
             val cause = e.cause
@@ -923,8 +952,11 @@ internal class MultiChannelMediaLoader(
         val targetIndex = HlsManifestParser.findSegmentIndexForTime(segments, initialResumeSeconds)
         if (targetIndex !in segments.indices) return
         val targetUrl = segments[targetIndex].url
-        if (Site.allows(targetUrl) || readCachedSegment(targetUrl) != null) return
-        val nextChannel = (manifestChannelIndex + 1) % MultiChannelOkHttpPool.CHANNEL_COUNT
+        if (Site.isMainSiteHost(targetUrl) ||
+            readCachedSegment(targetUrl) != null ||
+            diskCache?.hasSegment(targetUrl) == true
+        ) return
+        val nextChannel = MultiChannelOkHttpPool.nextChannelIndex(excluding = manifestChannelIndex)
         startSinglePrefetch(
             url = targetUrl,
             playlistUrl = playlistUrl,
@@ -970,8 +1002,8 @@ internal class MultiChannelMediaLoader(
             val targetIndex = location.index + offset
             if (targetIndex !in segments.indices) break
             val targetUrl = segments[targetIndex].url
-            if (Site.allows(targetUrl)) continue
-            if (readCachedSegment(targetUrl) != null) continue
+            if (Site.isMainSiteHost(targetUrl)) continue
+            if (readCachedSegment(targetUrl) != null || diskCache?.hasSegment(targetUrl) == true) continue
             val channelIdx = MultiChannelOkHttpPool.nextChannelIndex(excluding = lastChannelIndex)
             if (startSinglePrefetch(targetUrl, location.playlistUrl, targetIndex, channelIdx, urgent = false)) {
                 // 每次只开 1 路独立通道后台预取，完成后自动推进到下一片，杜绝多路互抢
@@ -1129,6 +1161,7 @@ internal class MultiChannelMediaLoader(
         private var streamingCursor: StreamingSegmentBuffer.Cursor? = null
         private var attachedPrefetch: PrefetchHandle? = null
 
+        @Volatile
         private var directCall: Call? = null
         @Volatile
         private var directHedgeCancel: (() -> Unit)? = null
@@ -1184,6 +1217,7 @@ internal class MultiChannelMediaLoader(
             // 2. Manifest 缓存命中或复用在途预热请求：彻底消除重复下载
             if (isManifest && isWholeRequest) {
                 manifestCache[url]?.let { cached ->
+                    cached.finalUrl?.let { currentUri = Uri.parse(it) }
                     responseHeaders = cached.responseHeaders
                     return openFromMemory(dataSpec, cached.data)
                 }
@@ -1311,6 +1345,7 @@ internal class MultiChannelMediaLoader(
             directChannelIdx = hedged.channelIndex
             directCall = winningCall
             directResponse = response
+            currentUri = Uri.parse(response.request.url.toString())
             responseHeaders = response.headers.toMultimap()
 
             if (!response.isSuccessful) {
@@ -1342,7 +1377,7 @@ internal class MultiChannelMediaLoader(
                 throw IOException("Empty HTTP response body")
             }
 
-            if (segmentLoc != null && diskCache != null && !Site.allows(url)) {
+            if (segmentLoc != null && diskCache != null && !Site.isMainSiteHost(url)) {
                 val expected = body.contentLength()
                 if (expected <= MAX_SINGLE_SEGMENT_CACHE_BYTES) {
                     directCacheUrl = url
@@ -1376,6 +1411,7 @@ internal class MultiChannelMediaLoader(
         private fun applyManifestOutcome(dataSpec: DataSpec, outcome: ManifestFetchOutcome): Long {
             return when (outcome) {
                 is ManifestFetchOutcome.Success -> {
+                    outcome.segment.finalUrl?.let { currentUri = Uri.parse(it) }
                     responseHeaders = outcome.segment.responseHeaders
                     openFromMemory(dataSpec, outcome.segment.data)
                 }

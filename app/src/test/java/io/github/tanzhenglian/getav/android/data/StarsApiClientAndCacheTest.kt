@@ -905,9 +905,20 @@ class StarsApiClientAndCacheTest {
 
             val segUrl1 = "https://static.worldstatic.com/hls/v1/seg_0.woff2"
             val segUrl2 = "https://static.worldstatic.com/hls/v1/seg_1.woff2"
+            assertFalse(cache.hasSegment(segUrl1))
             cache.writeSegmentAsync(segUrl1, ByteArray(700) { 1 })
             cache.flushForTest()
+            assertTrue(cache.hasSegment(segUrl1))
             assertEquals(700, cache.readSegment(segUrl1)?.size)
+
+            // 验证 invalidateManifest 立刻使旧签名播放列表失效
+            cache.invalidateManifest(manifestUrl)
+            assertNull(cache.readManifest(manifestUrl))
+
+            // 验证主站域名防护不区分 http/https 协议
+            assertTrue(SiteRules.isMainSiteHost("http://getav.live/zh", listOf("getav.live")))
+            assertTrue(SiteRules.isMainSiteHost("https://getav.live/zh", listOf("getav.live")))
+            assertFalse(SiteRules.isMainSiteHost("https://static.worldstatic.com/a.ts", listOf("getav.live")))
 
             Thread.sleep(20L)
             cache.writeSegmentAsync(segUrl2, ByteArray(700) { 2 })
@@ -917,6 +928,7 @@ class StarsApiClientAndCacheTest {
             assertTrue("totalSizeBytes should reflect persisted files", cache.totalSizeBytes() >= 700L)
             cache.clearAll()
             assertEquals(0L, cache.totalSizeBytes())
+            assertFalse(cache.hasSegment(segUrl2))
             assertNull(cache.readSegment(segUrl2))
         } finally {
             tempDir.deleteRecursively()
@@ -1136,11 +1148,46 @@ class StarsApiClientAndCacheTest {
             )
             assertEquals(OfflineDownloadStatus.PAUSED, reloadedManager.recordFor(interruptedFilm)?.status)
 
+            // 校验在 Manifest 拉取阶段失败后，依赖启动断点计划依然可以 resume() 恢复并完成下载
+            var failManifestOnce = true
+            val manifestRetryFilm = Film(
+                url = "https://getav.vip/movies/abw-777",
+                title = "ABW-777 Manifest 断点恢复测试"
+            )
+            val manifestRetryManager = OfflineDownloadManager(
+                rootDir = offlineDir,
+                diskCache = diskCache,
+                defaultUserAgentProvider = { "TestUA" },
+                cookieProvider = { null },
+                bytesFetcher = { url, _ ->
+                    when (url) {
+                        playlistUrl -> {
+                            if (failManifestOnce) {
+                                failManifestOnce = false
+                                throw IOException("Initial manifest timeout")
+                            }
+                            FetchedOfflineBytes(playlistBody, url)
+                        }
+                        keyUrl -> FetchedOfflineBytes(ByteArray(16) { 7 }, url)
+                        seg1Url -> FetchedOfflineBytes("network-seg-1".toByteArray(), url)
+                        else -> throw IOException("Unexpected url $url")
+                    }
+                }
+            )
+            manifestRetryManager.startDownload(manifestRetryFilm, variant, source, null)
+            manifestRetryManager.awaitJobForTest(manifestRetryFilm.libraryKey)
+            assertEquals(OfflineDownloadStatus.FAILED, manifestRetryManager.recordFor(manifestRetryFilm)?.status)
+            manifestRetryManager.resume(manifestRetryFilm.libraryKey)
+            manifestRetryManager.awaitJobForTest(manifestRetryFilm.libraryKey)
+            assertNotNull(manifestRetryManager.completedRecord(manifestRetryFilm.libraryKey))
+
             // 删除后目录与索引一并清空
-            reloadedManager.delete(film.libraryKey)
-            assertNull(reloadedManager.recordFor(film))
-            reloadedManager.delete(interruptedFilm.libraryKey)
-            assertNull(reloadedManager.recordFor(interruptedFilm))
+            manifestRetryManager.delete(film.libraryKey)
+            assertNull(manifestRetryManager.recordFor(film))
+            manifestRetryManager.delete(interruptedFilm.libraryKey)
+            assertNull(manifestRetryManager.recordFor(interruptedFilm))
+            manifestRetryManager.delete(manifestRetryFilm.libraryKey)
+            assertNull(manifestRetryManager.recordFor(manifestRetryFilm))
         } finally {
             tempRoot.deleteRecursively()
         }

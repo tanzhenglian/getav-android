@@ -125,6 +125,10 @@ object SiteRules {
         return allowedHosts.any { matchesHost(rawUrl, it) }
     }
 
+    fun isMainSiteHost(rawUrl: String, allowedHosts: List<String>): Boolean {
+        return allowedHosts.any { matchesHost(rawUrl, it) }
+    }
+
     fun origin(rawUrl: String): String {
         val uri = runCatching { URI(rawUrl) }.getOrNull() ?: return ""
         val scheme = uri.scheme?.lowercase(Locale.ROOT) ?: return ""
@@ -472,6 +476,9 @@ object Site {
 
     fun allows(rawUrl: String): Boolean =
         SiteRules.allows(rawUrl, allowedHosts)
+
+    fun isMainSiteHost(rawUrl: String): Boolean =
+        SiteRules.isMainSiteHost(rawUrl, allowedHosts)
 
     fun selectManual(host: String): Boolean = store.selectManual(host)
 

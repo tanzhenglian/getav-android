@@ -30,13 +30,17 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import okhttp3.Request
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
+import java.io.InputStream
 import java.net.URI
 import java.security.MessageDigest
 import java.util.Locale
@@ -118,6 +122,12 @@ internal data class FetchedOfflineBytes(
     val data: ByteArray,
     val finalUrl: String
 )
+
+sealed class HistorySsrMediaResult {
+    data class Success(val media: ResolvedFilmMedia, val pageUrl: String) : HistorySsrMediaResult()
+    data class IpBanned(val message: String) : HistorySsrMediaResult()
+    data object Unavailable : HistorySsrMediaResult()
+}
 
 /**
  * 离线缓存纯逻辑规则（可直接在 JVM 单元测试验证）：
@@ -316,6 +326,8 @@ class OfflineDownloadManager internal constructor(
     private val stateLock = Any()
     private val indexFile = File(rootDir, "index.json")
     private val activeJobs = ConcurrentHashMap<String, Job>()
+    private val pendingDeletions = ConcurrentHashMap<String, Job>()
+    private val globalDownloadGate = Semaphore(MAX_CONCURRENT_FILMS)
 
     private val _records = MutableStateFlow<List<OfflineMovieRecord>>(emptyList())
     val records: StateFlow<List<OfflineMovieRecord>> = _records.asStateFlow()
@@ -411,11 +423,28 @@ class OfflineDownloadManager internal constructor(
         val job = scope.launch(start = CoroutineStart.LAZY) {
             val selfJob = coroutineContext[Job] ?: return@launch
             previousJob?.cancelAndJoin()
+            pendingDeletions.remove(key)?.join()
             if (shouldWipeDir) {
                 // 切换清晰度重新下载时在后台清空旧目录，避免混档及阻塞主线程
                 runCatching { dir.deleteRecursively() }
             }
             runCatching { if (!dir.exists()) dir.mkdirs() }
+            // 先落盘启动计划，确保在 Manifest 拉取阶段暂停或失败也能断点恢复
+            val bootstrapPlan = OfflineDownloadPlan(
+                pageUrl = source.page,
+                userAgent = source.userAgent,
+                referrerPolicy = source.referrerPolicy,
+                cors = source.cors,
+                playlistUrl = variant.url,
+                subtitleUrl = subtitle?.url,
+                subtitleLabel = subtitle?.label
+            )
+            runCatching {
+                writeAtomically(
+                    File(dir, PLAN_FILE_NAME),
+                    json.encodeToString(bootstrapPlan).toByteArray(Charsets.UTF_8)
+                )
+            }
             runFreshDownload(
                 filmKey = key,
                 myJob = selfJob,
@@ -486,7 +515,30 @@ class OfflineDownloadManager internal constructor(
         val job = scope.launch(start = CoroutineStart.LAZY) {
             val selfJob = coroutineContext[Job] ?: return@launch
             previousJob?.cancelAndJoin()
-            executePlan(filmKey = filmKey, myJob = selfJob, folderDir = dir, plan = plan)
+            pendingDeletions.remove(filmKey)?.join()
+            if (plan.segmentUrls.isEmpty()) {
+                val source = FilmSource(
+                    url = plan.playlistUrl,
+                    page = plan.pageUrl,
+                    userAgent = plan.userAgent,
+                    referrerPolicy = plan.referrerPolicy,
+                    cors = plan.cors,
+                    isHls = true
+                )
+                val subtitle = plan.subtitleUrl?.let {
+                    SubtitleTrack(url = it, label = plan.subtitleLabel ?: "中文字幕", lang = "zh")
+                }
+                runFreshDownload(
+                    filmKey = filmKey,
+                    myJob = selfJob,
+                    folderDir = dir,
+                    playlistUrl = plan.playlistUrl,
+                    source = source,
+                    subtitle = subtitle
+                )
+            } else {
+                executePlan(filmKey = filmKey, myJob = selfJob, folderDir = dir, plan = plan)
+            }
         }
         activeJobs[filmKey] = job
         job.start()
@@ -505,10 +557,19 @@ class OfflineDownloadManager internal constructor(
             target
         }
         if (removed != null) {
-            scope.launch {
-                oldJob?.cancelAndJoin()
-                runCatching { movieDirectory(removed).deleteRecursively() }
+            val prevDelete = pendingDeletions.remove(filmKey)
+            val delJob = scope.launch(start = CoroutineStart.LAZY) {
+                val self = coroutineContext[Job]
+                try {
+                    prevDelete?.join()
+                    oldJob?.cancelAndJoin()
+                    runCatching { movieDirectory(removed).deleteRecursively() }
+                } finally {
+                    if (self != null) pendingDeletions.remove(filmKey, self)
+                }
             }
+            pendingDeletions[filmKey] = delJob
+            delJob.start()
         }
     }
 
@@ -516,30 +577,49 @@ class OfflineDownloadManager internal constructor(
         val jobs = activeJobs.values.toList()
         activeJobs.clear()
         jobs.forEach { it.cancel() }
-        val dirs = synchronized(stateLock) {
-            val old = _records.value.map { movieDirectory(it) }
+        val removedItems = synchronized(stateLock) {
+            val old = _records.value
             _records.value = emptyList()
             saveIndexLocked()
             old
         }
-        scope.launch {
-            jobs.forEach { it.cancelAndJoin() }
-            dirs.forEach { dir -> runCatching { dir.deleteRecursively() } }
+        val prevDeletes = pendingDeletions.values.toList()
+        val barrierJob = scope.launch(start = CoroutineStart.LAZY) {
+            val self = coroutineContext[Job]
+            try {
+                prevDeletes.forEach { it.join() }
+                jobs.forEach { it.cancelAndJoin() }
+                removedItems.forEach { rec -> runCatching { movieDirectory(rec).deleteRecursively() } }
+            } finally {
+                if (self != null) {
+                    removedItems.forEach { rec -> pendingDeletions.remove(rec.id, self) }
+                }
+            }
         }
+        removedItems.forEach { rec -> pendingDeletions[rec.id] = barrierJob }
+        barrierJob.start()
     }
 
     /**
      * 在「观看记录」中一键触发离线缓存时，通过已验证的 `SiteFetcher` 单通道串行抓取该影片详情页 SSR 片源。
      */
-    suspend fun fetchSsrMediaForHistory(filmUrl: String): Pair<ResolvedFilmMedia, String>? {
+    suspend fun fetchSsrMediaForHistory(filmUrl: String): HistorySsrMediaResult {
         val resolvedUrl = Site.rewritingToActiveHost(filmUrl)
-        if (!SiteFetcher.isAvailable) return null
-        val fetched = SiteFetcher.fetchAndExtract(resolvedUrl, CatalogPage.DETAIL.mode) ?: return null
-        if (fetched.ipBanned || fetched.raw.isBlank()) return null
-        val payload = runCatching { json.decodeFromString<ListingPayload>(fetched.raw) }.getOrNull() ?: return null
-        if (payload.ipBanned == true || payload.gate == true) return null
-        val media = payload.detail?.media ?: return null
-        return media to fetched.finalUrl.ifBlank { resolvedUrl }
+        if (!SiteFetcher.isAvailable) return HistorySsrMediaResult.Unavailable
+        val fetched = SiteFetcher.fetchAndExtract(resolvedUrl, CatalogPage.DETAIL.mode)
+            ?: return HistorySsrMediaResult.Unavailable
+        if (fetched.ipBanned) {
+            return HistorySsrMediaResult.IpBanned(SiteFetcher.IP_BANNED_USER_MESSAGE)
+        }
+        if (fetched.raw.isBlank()) return HistorySsrMediaResult.Unavailable
+        val payload = runCatching { json.decodeFromString<ListingPayload>(fetched.raw) }.getOrNull()
+            ?: return HistorySsrMediaResult.Unavailable
+        if (payload.ipBanned == true) {
+            return HistorySsrMediaResult.IpBanned(SiteFetcher.IP_BANNED_USER_MESSAGE)
+        }
+        if (payload.gate == true) return HistorySsrMediaResult.Unavailable
+        val media = payload.detail?.media ?: return HistorySsrMediaResult.Unavailable
+        return HistorySsrMediaResult.Success(media, fetched.finalUrl.ifBlank { resolvedUrl })
     }
 
     internal suspend fun awaitJobForTest(filmKey: String) {
@@ -728,46 +808,50 @@ class OfflineDownloadManager internal constructor(
                 saveIndexLocked()
             }
 
-            // 4. 2 路并发拉取剩余分片（已看过片段自动 0 流量复用本地 VideoDiskCache）
+            // 4. 全局并发限流 + 单片 2 路并发拉取剩余分片（已看过片段自动 0 流量复用本地 VideoDiskCache）
             if (pendingIndices.isNotEmpty()) {
-                val cursor = AtomicInteger(0)
-                val workerCount = min(MAX_CONCURRENT_SEGMENTS, pendingIndices.size)
-                coroutineScope {
-                    (0 until workerCount).map {
-                        async {
-                            while (true) {
-                                coroutineContext.ensureActive()
-                                val pos = cursor.getAndIncrement()
-                                if (pos >= pendingIndices.size) break
-                                val segIdx = pendingIndices[pos]
-                                val remoteUrl = plan.segmentUrls[segIdx]
-                                val targetFile = File(folderDir, "seg-$segIdx.ts")
-                                val data = diskCache?.readSegment(remoteUrl)
-                                    ?: bytesFetcher(remoteUrl, source).data
-                                coroutineContext.ensureActive()
-                                writeAtomically(targetFile, data)
+                globalDownloadGate.withPermit {
+                    val cursor = AtomicInteger(0)
+                    val workerCount = min(MAX_CONCURRENT_SEGMENTS, pendingIndices.size)
+                    coroutineScope {
+                        (0 until workerCount).map {
+                            async {
+                                while (true) {
+                                    coroutineContext.ensureActive()
+                                    val pos = cursor.getAndIncrement()
+                                    if (pos >= pendingIndices.size) break
+                                    val segIdx = pendingIndices[pos]
+                                    val remoteUrl = plan.segmentUrls[segIdx]
+                                    val targetFile = File(folderDir, "seg-$segIdx.ts")
+                                    val data = diskCache?.readSegment(remoteUrl)
+                                        ?: bytesFetcher(remoteUrl, source).data
+                                    coroutineContext.ensureActive()
+                                    writeAtomically(targetFile, data)
 
-                                val doneNow = completedCounter.incrementAndGet()
-                                val bytesNow = bytesCounter.addAndGet(data.size.toLong())
-                                val now = System.currentTimeMillis()
-                                val prevSave = lastSaveMs.get()
-                                val shouldPersist = (now - prevSave >= PROGRESS_PERSIST_INTERVAL_MS) &&
-                                    lastSaveMs.compareAndSet(prevSave, now)
-                                synchronized(stateLock) {
-                                    if (activeJobs[filmKey] === myJob) {
-                                        mutateLocked(filmKey) { rec ->
-                                            rec.copy(
-                                                completedSegments = doneNow,
-                                                downloadedBytes = bytesNow,
-                                                updatedAtMs = now
-                                            )
+                                    completedCounter.incrementAndGet()
+                                    bytesCounter.addAndGet(data.size.toLong())
+                                    val now = System.currentTimeMillis()
+                                    val prevSave = lastSaveMs.get()
+                                    val shouldPersist = (now - prevSave >= PROGRESS_PERSIST_INTERVAL_MS) &&
+                                        lastSaveMs.compareAndSet(prevSave, now)
+                                    synchronized(stateLock) {
+                                        if (activeJobs[filmKey] === myJob) {
+                                            val latestDone = completedCounter.get()
+                                            val latestBytes = bytesCounter.get()
+                                            mutateLocked(filmKey) { rec ->
+                                                rec.copy(
+                                                    completedSegments = latestDone,
+                                                    downloadedBytes = latestBytes,
+                                                    updatedAtMs = now
+                                                )
+                                            }
+                                            if (shouldPersist) saveIndexLocked()
                                         }
-                                        if (shouldPersist) saveIndexLocked()
                                     }
                                 }
                             }
-                        }
-                    }.awaitAll()
+                        }.awaitAll()
+                    }
                 }
             }
 
@@ -886,8 +970,10 @@ class OfflineDownloadManager internal constructor(
     private class OfflineDownloadException(message: String) : IOException(message)
 
     companion object {
+        private const val MAX_CONCURRENT_FILMS = 2
         private const val MAX_CONCURRENT_SEGMENTS = 2
         private const val MAX_FETCH_ATTEMPTS = 3
+        private const val MAX_OFFLINE_ASSET_BYTES = 24 * 1024 * 1024
         private const val PROGRESS_PERSIST_INTERVAL_MS = 3_000L
         private const val PLAN_FILE_NAME = "manifest_source.json"
         private const val FALLBACK_UA =
@@ -927,8 +1013,8 @@ class OfflineDownloadManager internal constructor(
             source: FilmSource,
             cookieProvider: (String) -> String?
         ): FetchedOfflineBytes = withContext(Dispatchers.IO) {
-            if (Site.allows(url)) {
-                throw OfflineDownloadException("为防封禁，禁止直接离线抓取主站资源")
+            if (Site.isMainSiteHost(url)) {
+                throw NonRetryableOfflineException("为防封禁，禁止直接离线抓取主站资源")
             }
             var lastError: Exception = OfflineDownloadException("网络连接失败，请稍后重试")
             var lastChannel = -1
@@ -948,6 +1034,10 @@ class OfflineDownloadManager internal constructor(
                 val cancelHandle = coroutineContext[Job]?.invokeOnCompletion { call.cancel() }
                 try {
                     val result = call.execute().use { response ->
+                        val finalUrl = response.request.url.toString()
+                        if (Site.isMainSiteHost(finalUrl)) {
+                            throw NonRetryableOfflineException("为防封禁，禁止直接离线抓取主站资源")
+                        }
                         if (!response.isSuccessful) {
                             val errBody = runCatching { response.body?.string().orEmpty().take(4096) }.getOrDefault("")
                             val recovery = MediaPlaybackDecisions.classifyHttpRecovery(response.code, errBody)
@@ -962,7 +1052,12 @@ class OfflineDownloadManager internal constructor(
                             }
                             throw OfflineDownloadException("片源请求返回 HTTP ${response.code}")
                         }
-                        val bytes = response.body?.bytes() ?: ByteArray(0)
+                        val body = response.body ?: throw OfflineDownloadException("片源返回空响应")
+                        val declaredLength = body.contentLength()
+                        if (declaredLength > MAX_OFFLINE_ASSET_BYTES) {
+                            throw NonRetryableOfflineException("当前片源单个文件过大，暂不支持离线缓存")
+                        }
+                        val bytes = readBoundedAssetBytes(body.byteStream(), MAX_OFFLINE_ASSET_BYTES)
                         if (bytes.isEmpty()) {
                             throw OfflineDownloadException("片源返回空响应")
                         }
@@ -972,7 +1067,7 @@ class OfflineDownloadManager internal constructor(
                         }
                         FetchedOfflineBytes(
                             data = bytes,
-                            finalUrl = response.request.url.toString()
+                            finalUrl = finalUrl
                         )
                     }
                     return@withContext result
@@ -993,6 +1088,22 @@ class OfflineDownloadManager internal constructor(
                 }
             }
             throw lastError
+        }
+
+        private fun readBoundedAssetBytes(stream: InputStream, maxBytes: Int): ByteArray {
+            val out = ByteArrayOutputStream(min(maxBytes, 256 * 1024))
+            val buf = ByteArray(32 * 1024)
+            var total = 0
+            while (true) {
+                val n = stream.read(buf)
+                if (n < 0) break
+                total += n
+                if (total > maxBytes) {
+                    throw NonRetryableOfflineException("当前片源单个文件过大，暂不支持离线缓存")
+                }
+                out.write(buf, 0, n)
+            }
+            return out.toByteArray()
         }
 
         private class NonRetryableOfflineException(message: String) : IOException(message)
