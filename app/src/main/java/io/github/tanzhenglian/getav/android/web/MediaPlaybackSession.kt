@@ -358,7 +358,7 @@ class MediaPlaybackSession(
     private val _videoQualityOptions = MutableStateFlow<List<VideoQualityOption>>(emptyList())
     val videoQualityOptions: StateFlow<List<VideoQualityOption>> = _videoQualityOptions.asStateFlow()
 
-    private val _selectedQuality = MutableStateFlow<VideoQualitySelection>(VideoQualitySelection.Highest)
+    private val _selectedQuality = MutableStateFlow<VideoQualitySelection>(VideoQualitySelection.Auto)
     val selectedQuality: StateFlow<VideoQualitySelection> = _selectedQuality.asStateFlow()
 
     private val _activeVideoHeight = MutableStateFlow<Int?>(null)
@@ -410,7 +410,7 @@ class MediaPlaybackSession(
                 buildUponParameters()
                     .setMaxVideoSize(Int.MAX_VALUE, Int.MAX_VALUE)
                     .setMaxVideoBitrate(Int.MAX_VALUE)
-                    .setForceHighestSupportedBitrate(true)
+                    .setForceHighestSupportedBitrate(false)
             )
         }
         val bandwidthMeter = DefaultBandwidthMeter.Builder(appContext)
@@ -1382,7 +1382,7 @@ class MediaPlaybackSession(
         _videoQualityOptions.value = emptyList()
         _activeVideoHeight.value = null
         if (_selectedQuality.value is VideoQualitySelection.Fixed) {
-            _selectedQuality.value = VideoQualitySelection.Highest
+            _selectedQuality.value = VideoQualitySelection.Auto
         }
         applyTrackSelectionParameters(_selectedQuality.value)
         _playing.value = false

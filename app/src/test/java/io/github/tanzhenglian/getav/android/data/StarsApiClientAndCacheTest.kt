@@ -1363,6 +1363,15 @@ class StarsApiClientAndCacheTest {
             assertEquals("404 prefetch must not loop", 1, counts["/seg404.ts"]?.get() ?: 0)
             assertEquals("Oversize 9MiB prefetch must not loop", 1, counts["/segBig.ts"]?.get() ?: 0)
 
+            // 2b. 连续 4 次快进定位到已跳过的 404 分片（7s）与 9 MiB 大分片（13s），绝不再重复触发后台预热
+            repeat(4) {
+                loader.prepareForSeek(7.0)
+                loader.prepareForSeek(13.0)
+            }
+            delay(250L)
+            assertEquals("Repeated seek to 404 segment must stay skipped", 1, counts["/seg404.ts"]?.get() ?: 0)
+            assertEquals("Repeated seek to 9MiB segment must stay skipped", 1, counts["/segBig.ts"]?.get() ?: 0)
+
             // 3. 校验忽略 Range 返回 HTTP 200 时，正确跳过 position=10 并按 length=6 截断读取
             val rangeLen = ds.openUrlForTest("$baseUrl/range200.mp4", position = 10L, length = 6L)
             assertEquals(6L, rangeLen)

@@ -604,8 +604,11 @@ internal class MultiChannelMediaLoader(
         // 立刻清理远离新目标位置的旧预取（避免旧位置下载继续占带宽）
         cancelStalePrefetches(SegmentLocation(playlistUrl, targetIndex))
 
-        // 若目标分片已在内存或在途预取中则直接复用，磁盘存在检查放入后台线程避免主线程 I/O
-        if (Site.isMainSiteHost(targetUrl) || readCachedSegment(targetUrl) != null) {
+        // 若目标分片已在内存、命中失败/超大分片跳过规则或在途预取中则不重复后台预热，磁盘检查放后台线程避免主线程 I/O
+        if (Site.isMainSiteHost(targetUrl) ||
+            isPrefetchSkipped(targetUrl) ||
+            readCachedSegment(targetUrl) != null
+        ) {
             if (pendingSeekTargetUrl == targetUrl) {
                 pendingSeekTargetUrl = null
             }
@@ -616,7 +619,10 @@ internal class MultiChannelMediaLoader(
         runCatching {
             backgroundExecutor.execute {
                 if (released.get() || rateLimited.get() || pendingSeekTargetUrl != targetUrl) return@execute
-                if (readCachedSegment(targetUrl) != null || diskCache?.hasSegment(targetUrl) == true) {
+                if (isPrefetchSkipped(targetUrl) ||
+                    readCachedSegment(targetUrl) != null ||
+                    diskCache?.hasSegment(targetUrl) == true
+                ) {
                     if (pendingSeekTargetUrl == targetUrl) {
                         pendingSeekTargetUrl = null
                     }
@@ -1457,7 +1463,8 @@ internal class MultiChannelMediaLoader(
                         attachedPrefetch = inFlight
                         streamingCursor = inFlight.buffer.openCursor()
                         opened = true
-                        notifyTransferStart(dataSpec, isNetwork = !inFlight.buffer.isFinished())
+                        // 在途预取可能已提前缓冲大量字节并跳过了首字节等待，统一按非直连上报避免虚高带宽估算
+                        notifyTransferStart(dataSpec, isNetwork = false)
                         return meta.contentLength
                     }
                 }
