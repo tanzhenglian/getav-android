@@ -440,7 +440,9 @@ fun RemoteListingScreen(
     link: CatalogLink,
     library: FilmLibrary,
     initialAppliedFilter: FilmListingFilterState? = null,
+    initialAppliedPage: Int? = null,
     onAppliedFilterChanged: ((FilmListingFilterState?) -> Unit)? = null,
+    onAppliedPageChanged: ((Int?) -> Unit)? = null,
     activePreviewId: String?,
     onTogglePreview: (String?) -> Unit,
     onBack: () -> Unit,
@@ -449,7 +451,8 @@ fun RemoteListingScreen(
     val context = LocalContext.current
     val searchScript by library.searchScript.collectAsState()
     val capturedInitialFilter = remember { initialAppliedFilter }
-    val resolvedUrls = remember(link.url, searchScript, capturedInitialFilter) {
+    val capturedInitialPage = remember { initialAppliedPage }
+    val resolvedUrls = remember(link.url, searchScript, capturedInitialFilter, capturedInitialPage) {
         val activeUrl = Site.rewritingToActiveHost(link.url)
         val ctx = ListingFilterContext.resolve(activeUrl)
         val filteredUrl = if (capturedInitialFilter != null && ctx != null) {
@@ -457,8 +460,13 @@ fun RemoteListingScreen(
         } else {
             activeUrl
         }
-        if (filteredUrl != activeUrl) {
-            filteredUrl to null
+        val pagedUrl = if (capturedInitialPage != null && capturedInitialPage > 1) {
+            CatalogSession.withPageNumber(filteredUrl, capturedInitialPage) ?: filteredUrl
+        } else {
+            filteredUrl
+        }
+        if (pagedUrl != activeUrl) {
+            pagedUrl to null
         } else {
             SearchScriptHelper.collectionUrls(searchScript, activeUrl)
         }
@@ -517,8 +525,15 @@ fun RemoteListingScreen(
                     ListingOptionsButton(
                         controls = controls,
                         currentPage = visiblePage,
-                        onSort = { catalog.sort(it) },
-                        onJump = { catalog.jump(it) },
+                        onSort = { option ->
+                            catalog.sort(option)
+                            onAppliedPageChanged?.invoke(null)
+                        },
+                        onJump = { pageNumber ->
+                            if (catalog.jump(pageNumber)) {
+                                onAppliedPageChanged?.invoke(pageNumber.takeIf { it > 1 })
+                            }
+                        },
                         showSorts = !hasFilterBar
                     )
                 }

@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
@@ -81,6 +82,7 @@ import kotlinx.coroutines.launch
 fun HomeScreen(
     catalog: CatalogSession,
     library: FilmLibrary,
+    gridState: LazyGridState = rememberLazyGridState(),
     reselectNonce: Long,
     onConsumeReselect: () -> Unit,
     activePreviewId: String?,
@@ -98,7 +100,6 @@ fun HomeScreen(
     val favorites by library.favorites.collectAsState()
     val favKeys = remember(favorites) { favorites.map { it.libraryKey }.toSet() }
 
-    val gridState = rememberLazyGridState()
     val coroutineScope = rememberCoroutineScope()
     var lastManualRefreshMs by remember { mutableLongStateOf(0L) }
     var isPullRefreshing by remember { mutableStateOf(false) }
@@ -129,7 +130,7 @@ fun HomeScreen(
         if (state == CatalogState.Website) {
             catalog.openSiteVerification()
         } else if (state == CatalogState.Ready && !atTop) {
-            gridState.animateScrollToItem(0)
+            coroutineScope.launch { gridState.animateScrollToItem(0) }
         } else {
             triggerManualRefresh()
         }

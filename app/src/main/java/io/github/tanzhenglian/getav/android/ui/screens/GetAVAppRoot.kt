@@ -5,6 +5,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Explore
@@ -74,7 +75,8 @@ private sealed class AppRoute {
     data class Collection(
         val link: CatalogLink,
         val routeId: Long = nextCollectionRouteId(),
-        val appliedFilter: FilmListingFilterState? = null
+        val appliedFilter: FilmListingFilterState? = null,
+        val appliedPage: Int? = null
     ) : AppRoute()
     data class Directory(val link: CatalogLink, val page: CatalogPage) : AppRoute()
     data object DomainSettings : AppRoute()
@@ -114,6 +116,7 @@ fun GetAVAppRoot(
     val favoritesStack = remember { mutableStateListOf<AppRoute>() }
     val mineStack = remember { mutableStateListOf<AppRoute>() }
     val searchStack = remember { mutableStateListOf<AppRoute>() }
+    val homeGridState = rememberLazyGridState()
     val discoverListState = rememberLazyListState()
 
     fun stackFor(tab: AppTab) = when (tab) {
@@ -143,8 +146,19 @@ fun GetAVAppRoot(
         val idx = currentStack.indexOfLast { it is AppRoute.Collection && it.routeId == routeId }
         if (idx >= 0) {
             val existing = currentStack[idx] as AppRoute.Collection
-            if (existing.appliedFilter != filter) {
-                currentStack[idx] = existing.copy(appliedFilter = filter)
+            if (existing.appliedFilter != filter || existing.appliedPage != null) {
+                currentStack[idx] = existing.copy(appliedFilter = filter, appliedPage = null)
+            }
+        }
+    }
+
+    fun updateCollectionPage(routeId: Long, page: Int?) {
+        val idx = currentStack.indexOfLast { it is AppRoute.Collection && it.routeId == routeId }
+        if (idx >= 0) {
+            val existing = currentStack[idx] as AppRoute.Collection
+            val normalizedPage = page?.takeIf { it > 1 }
+            if (existing.appliedPage != normalizedPage) {
+                currentStack[idx] = existing.copy(appliedPage = normalizedPage)
             }
         }
     }
@@ -244,7 +258,8 @@ fun GetAVAppRoot(
         if (!homeVerificationPresented) {
             WebViewContainer(
                 webView = homeCatalog.webView,
-                modifier = Modifier.fillMaxSize()
+                modifier = Modifier.fillMaxSize(),
+                hideFromAccessibility = true
             )
         }
 
@@ -316,7 +331,9 @@ fun GetAVAppRoot(
                             link = route.link,
                             library = library,
                             initialAppliedFilter = route.appliedFilter,
+                            initialAppliedPage = route.appliedPage,
                             onAppliedFilterChanged = { updateCollectionFilter(route.routeId, it) },
+                            onAppliedPageChanged = { updateCollectionPage(route.routeId, it) },
                             activePreviewId = activePreviewId,
                             onTogglePreview = { activePreviewId = it },
                             onBack = ::pop,
@@ -358,6 +375,7 @@ fun GetAVAppRoot(
                         AppTab.HOME -> HomeScreen(
                             catalog = homeCatalog,
                             library = library,
+                            gridState = homeGridState,
                             reselectNonce = homeReselectNonce,
                             onConsumeReselect = { homeReselectNonce = 0L },
                             activePreviewId = activePreviewId,

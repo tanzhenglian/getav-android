@@ -1,5 +1,6 @@
 package io.github.tanzhenglian.getav.android.ui.components
 
+import android.view.View
 import android.view.ViewGroup
 import android.webkit.WebView
 import android.widget.FrameLayout
@@ -73,7 +74,8 @@ import kotlin.math.roundToInt
 fun WebViewContainer(
     webView: WebView,
     modifier: Modifier = Modifier,
-    cropRect: GateRect? = null
+    cropRect: GateRect? = null,
+    hideFromAccessibility: Boolean = false
 ) {
     val density = LocalDensity.current.density
     AndroidView(
@@ -82,10 +84,20 @@ fun WebViewContainer(
             FrameLayout(ctx).apply {
                 clipChildren = true
                 clipToPadding = true
+                importantForAccessibility = if (hideFromAccessibility) {
+                    View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+                } else {
+                    View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
+                }
                 attachWebView(this, webView, cropRect, density)
             }
         },
         update = { container ->
+            container.importantForAccessibility = if (hideFromAccessibility) {
+                View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+            } else {
+                View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
+            }
             attachWebView(container, webView, cropRect, density)
         },
         onRelease = { container ->

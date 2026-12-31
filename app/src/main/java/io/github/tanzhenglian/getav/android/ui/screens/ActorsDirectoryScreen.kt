@@ -321,7 +321,8 @@ fun ActorsDirectoryScreen(
         if (hasSessionWebView && !showingVerification) {
             WebViewContainer(
                 webView = sessionCatalog.webView,
-                modifier = Modifier.fillMaxSize()
+                modifier = Modifier.fillMaxSize(),
+                hideFromAccessibility = true
             )
         }
 

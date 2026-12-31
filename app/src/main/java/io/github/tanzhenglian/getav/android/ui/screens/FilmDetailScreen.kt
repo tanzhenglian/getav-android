@@ -362,7 +362,8 @@ fun FilmDetailScreen(
                 webView = detailCatalog.webView,
                 modifier = Modifier
                     .size(1.dp)
-                    .alpha(0.01f)
+                    .alpha(0.01f),
+                hideFromAccessibility = true
             )
         }
 

@@ -14,6 +14,7 @@ import io.github.tanzhenglian.getav.android.model.Film
 import io.github.tanzhenglian.getav.android.model.ListingPayload
 import io.github.tanzhenglian.getav.android.ui.components.FilmListingFilterState
 import io.github.tanzhenglian.getav.android.ui.components.ListingFilterContext
+import io.github.tanzhenglian.getav.android.web.CatalogSession
 import io.github.tanzhenglian.getav.android.web.CatalogState
 import io.github.tanzhenglian.getav.android.web.FilmSource
 import io.github.tanzhenglian.getav.android.web.HlsManifestParser
@@ -1816,6 +1817,16 @@ class StarsApiClientAndCacheTest {
         val clearedUrl = restored.resetFilters().applying(baseUrl, ctx)
         assertFalse(clearedUrl.contains("solo=1"))
         assertEquals(0, FilmListingFilterState.parse(clearedUrl, ctx).activeFilterCount(ctx))
+
+        // 显式跳页：替换已有 page=1 且保留筛选参数
+        val page2 = CatalogSession.withPageNumber(baseUrl, 2)
+        assertEquals("https://getav.ws/zh/latest?sort=uploadDate&page=2", page2)
+        val filteredPage3 = CatalogSession.withPageNumber(filteredUrl, 3)
+        assertNotNull(filteredPage3)
+        assertTrue(filteredPage3!!.contains("solo=1"))
+        assertTrue(filteredPage3.contains("page=3"))
+        assertFalse(filteredPage3.contains("page=1"))
+        assertNull(CatalogSession.withPageNumber(baseUrl, 0))
     }
 
     @Test
