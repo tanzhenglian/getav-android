@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -114,7 +115,8 @@ import kotlin.math.min
 fun ExoVideoSurface(
     player: Player,
     modifier: Modifier = Modifier,
-    resizeMode: Int = AspectRatioFrameLayout.RESIZE_MODE_FIT
+    resizeMode: Int = AspectRatioFrameLayout.RESIZE_MODE_FIT,
+    subtitleBottomPaddingFraction: Float = 0.08f
 ) {
     AndroidView(
         modifier = modifier,
@@ -124,6 +126,7 @@ fun ExoVideoSurface(
                 keepScreenOn = true
                 this.resizeMode = resizeMode
                 this.player = player
+                subtitleView?.setBottomPaddingFraction(subtitleBottomPaddingFraction)
                 layoutParams = ViewGroup.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.MATCH_PARENT
@@ -132,6 +135,7 @@ fun ExoVideoSurface(
         },
         update = { view ->
             view.resizeMode = resizeMode
+            view.subtitleView?.setBottomPaddingFraction(subtitleBottomPaddingFraction)
             if (view.player !== player) {
                 view.player = player
             }
@@ -342,8 +346,15 @@ fun InlinePlayerStage(
             )
         }
 
+        val subtitleBottomPadding = when {
+            showOverlay && isFullscreen -> 0.22f
+            showOverlay -> 0.34f
+            isFullscreen -> 0.10f
+            else -> 0.08f
+        }
         ExoVideoSurface(
             player = session.player,
+            subtitleBottomPaddingFraction = subtitleBottomPadding,
             modifier = Modifier.fillMaxSize()
         )
 
@@ -569,12 +580,13 @@ fun InlinePlayerStage(
                     )
                 }
 
-                // 顶部栏：返回 + 选项菜单
+                // 顶部栏：返回 + 选项菜单（全屏态避让刘海/挖孔屏安全区，防止返回键被遮挡）
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .align(Alignment.TopCenter)
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                        .then(if (isFullscreen) Modifier.displayCutoutPadding() else Modifier)
+                        .padding(horizontal = if (isFullscreen) 18.dp else 12.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     IconButton(
@@ -765,7 +777,11 @@ fun InlinePlayerStage(
                         modifier = Modifier
                             .fillMaxWidth()
                             .align(Alignment.BottomCenter)
-                            .padding(horizontal = 12.dp, vertical = 6.dp)
+                            .then(if (isFullscreen) Modifier.displayCutoutPadding() else Modifier)
+                            .padding(
+                                horizontal = if (isFullscreen) 18.dp else 12.dp,
+                                vertical = if (isFullscreen) 10.dp else 6.dp
+                            )
                     ) {
                         Slider(
                             value = min(max(timeline.start, shown), upper).toFloat(),

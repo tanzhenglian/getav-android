@@ -1536,4 +1536,122 @@ class StarsApiClientAndCacheTest {
             assertTrue(js.contains("bandwidth: 1100000"))
         }
     }
+
+    @OptIn(UnstableApi::class)
+    @Test
+    fun seekCancelsStalePrefetchWithoutReFetchingCancelledSegmentAcross20Rounds() = runBlocking {
+        repeat(20) { round ->
+            val bRequests = AtomicInteger(0)
+            val bStarted = AtomicBoolean(false)
+            val server = ServerSocket(0, 32, InetAddress.getByName("127.0.0.1"))
+            val port = server.localPort
+            val baseUrl = "http://127.0.0.1:$port"
+            val manifest = """
+                #EXTM3U
+                #EXT-X-VERSION:3
+                #EXTINF:6.0,
+                $baseUrl/a.ts
+                #EXTINF:6.0,
+                $baseUrl/b.ts
+                #EXTINF:6.0,
+                $baseUrl/c.ts
+                #EXTINF:6.0,
+                $baseUrl/d.ts
+                #EXTINF:6.0,
+                $baseUrl/e.ts
+            """.trimIndent().toByteArray()
+
+            val serverJob = launch(Dispatchers.IO) {
+                while (!server.isClosed) {
+                    val socket = runCatching { server.accept() }.getOrNull() ?: break
+                    launch(Dispatchers.IO) {
+                        socket.use { sock ->
+                            val reader = BufferedReader(InputStreamReader(sock.getInputStream()))
+                            val reqLine = reader.readLine() ?: return@use
+                            while (true) {
+                                val h = reader.readLine() ?: break
+                                if (h.isEmpty()) break
+                            }
+                            val path = reqLine.split(" ").getOrNull(1).orEmpty()
+                            val out = sock.getOutputStream()
+                            fun send(body: ByteArray) {
+                                val hdr = "HTTP/1.1 200 OK\r\nContent-Length: ${body.size}\r\nConnection: close\r\n\r\n"
+                                out.write(hdr.toByteArray(Charsets.US_ASCII))
+                                out.write(body)
+                                out.flush()
+                            }
+                            when (path) {
+                                "/index.m3u8" -> send(manifest)
+                                "/a.ts" -> send("seg-a".toByteArray())
+                                "/e.ts" -> send("seg-e".toByteArray())
+                                "/b.ts" -> {
+                                    bRequests.incrementAndGet()
+                                    bStarted.set(true)
+                                    val chunk = ByteArray(1024) { 1 }
+                                    val hdr = "HTTP/1.1 200 OK\r\nContent-Length: ${chunk.size * 10}\r\nConnection: close\r\n\r\n"
+                                    runCatching {
+                                        out.write(hdr.toByteArray(Charsets.US_ASCII))
+                                        out.flush()
+                                        repeat(10) {
+                                            Thread.sleep(25L)
+                                            out.write(chunk)
+                                            out.flush()
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            val source = FilmSource(
+                url = "$baseUrl/index.m3u8",
+                page = "https://example.invalid/watch",
+                userAgent = "TestUA",
+                isHls = true
+            )
+            val loader = MultiChannelMediaLoader(
+                filmSource = source,
+                syntheticMasterUrl = "https://getav-master.invalid/master.m3u8",
+                enablePrefetch = true,
+                diskCache = null,
+                cookieProvider = { null }
+            )
+            try {
+                val ds = loader.createTestDataSource()
+                ds.openUrlForTest("$baseUrl/index.m3u8")
+                ds.close()
+
+                // 读取 A，触发后台预取 B
+                val buf = ByteArray(64)
+                ds.openUrlForTest("$baseUrl/a.ts")
+                while (ds.read(buf, 0, buf.size) != C.RESULT_END_OF_INPUT) {}
+                ds.close()
+
+                var waited = 0
+                while (!bStarted.get() && waited < 500) {
+                    delay(5L)
+                    waited += 5
+                }
+                assertTrue("round=$round: B prefetch should start", bStarted.get())
+
+                // 从 A 直接快进到 E（25s），并在 20ms 后前台打开 E（复现 Codex 20/20 触发窗口）
+                loader.prepareForSeek(25.0)
+                delay(20L)
+                ds.openUrlForTest("$baseUrl/e.ts")
+                val n = ds.read(buf, 0, buf.size)
+                assertEquals("seg-e", String(buf, 0, n))
+                assertEquals(C.RESULT_END_OF_INPUT, ds.read(buf, 0, buf.size))
+                ds.close()
+
+                delay(30L)
+                assertEquals("round=$round: cancelled B must never be re-fetched", 1, bRequests.get())
+            } finally {
+                loader.release()
+                runCatching { server.close() }
+                serverJob.cancel()
+            }
+        }
+    }
 }

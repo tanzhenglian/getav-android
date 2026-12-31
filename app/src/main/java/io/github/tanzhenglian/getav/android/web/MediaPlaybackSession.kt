@@ -1120,6 +1120,9 @@ class MediaPlaybackSession(
                 val nowBuffered = player.bufferedPosition
                 if (nowPos > startPos + 250L || nowBuffered > startBuffered + 250L) {
                     armBufferingTimeout()
+                } else if (offlineRecordContext != null) {
+                    lastFailure = "离线缓冲超时"
+                    showError("离线影片缓冲超时，请尝试重新载入或重新缓存。", preserveOffline = true)
                 } else {
                     recoverGeneric("缓冲连续 15 秒没有进展")
                 }
@@ -1174,6 +1177,10 @@ class MediaPlaybackSession(
 
     private fun recoverGeneric(detail: String) {
         lastFailure = detail
+        if (offlineRecordContext != null) {
+            showError("离线影片播放异常，请尝试重新载入或重新缓存。", preserveOffline = true)
+            return
+        }
         if (renewals < 2) {
             renewals++
             reloadSource()

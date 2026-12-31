@@ -615,6 +615,9 @@ internal class MultiChannelMediaLoader(
 
         pendingSeekTargetUrl = targetUrl
         pendingSeekPlaylistUrl = playlistUrl
+        // 同步推进锚点到新快进目标，杜绝任何竞态窗口内调度器再按旧播放位置重拉已取消的废弃分片
+        lastRequestedSegmentUrl = targetUrl
+        lastActivePlaylistUrl = playlistUrl
         // 立刻清理远离新目标位置的旧预取（避免旧位置下载继续占带宽）
         cancelStalePrefetches(SegmentLocation(playlistUrl, targetIndex))
 
@@ -646,16 +649,23 @@ internal class MultiChannelMediaLoader(
                 }
                 if (inFlightPrefetches.containsKey(targetUrl)) return@execute
                 val channelIdx = MultiChannelOkHttpPool.nextChannelIndex(excluding = lastChannelIndex)
-                lastRequestedSegmentUrl = targetUrl
-                lastActivePlaylistUrl = playlistUrl
                 lastChannelIndex = channelIdx
-                startSinglePrefetch(
+                val started = startSinglePrefetch(
                     url = targetUrl,
                     playlistUrl = playlistUrl,
                     segmentIndex = targetIndex,
                     channelIndex = channelIdx,
                     urgent = true
                 )
+                if (!started && !inFlightPrefetches.containsKey(targetUrl) && pendingSeekTargetUrl == targetUrl) {
+                    pendingSeekTargetUrl = null
+                    pendingSeekPlaylistUrl = null
+                }
+            }
+        }.onFailure {
+            if (pendingSeekTargetUrl == targetUrl) {
+                pendingSeekTargetUrl = null
+                pendingSeekPlaylistUrl = null
             }
         }
     }
@@ -1097,8 +1107,7 @@ internal class MultiChannelMediaLoader(
     private fun schedulePrefetchIfIdle() {
         if (!enablePrefetch || released.get() || rateLimited.get()) return
         if (activeForegroundCount.get() > 0) return
-        val seekTarget = pendingSeekTargetUrl
-        if (seekTarget != null && inFlightPrefetches.containsKey(seekTarget)) return
+        if (pendingSeekTargetUrl != null) return
         if (inFlightPrefetches.isNotEmpty()) return
         val anchorUrl = lastRequestedSegmentUrl ?: return
         val location = segmentLocations[anchorUrl] ?: return
@@ -1271,7 +1280,7 @@ internal class MultiChannelMediaLoader(
                 pendingSeekTargetUrl = null
                 pendingSeekPlaylistUrl = null
             }
-            if (!handle.attached.get()) {
+            if (!handle.attached.get() && !handle.cancelled.get() && !released.get()) {
                 schedulePrefetchIfIdle()
             }
         }
