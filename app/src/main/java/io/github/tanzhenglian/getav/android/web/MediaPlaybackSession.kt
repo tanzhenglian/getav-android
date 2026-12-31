@@ -1293,6 +1293,7 @@ class MediaPlaybackSession(
             if (player.playbackState == Player.STATE_BUFFERING) {
                 _buffering.value = true
                 _status.value = "正在缓冲"
+                armBufferingTimeout()
             }
             player.playWhenReady = true
             player.play()
