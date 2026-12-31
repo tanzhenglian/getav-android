@@ -371,6 +371,7 @@ class MediaPlaybackSession(
     val downloadableVariants: StateFlow<List<OfflineQualityVariant>> = _downloadableVariants.asStateFlow()
 
     private val trackSelector: DefaultTrackSelector
+    private val bandwidthMeter: DefaultBandwidthMeter
     val player: ExoPlayer
 
     private var active = false
@@ -413,7 +414,7 @@ class MediaPlaybackSession(
                     .setForceHighestSupportedBitrate(false)
             )
         }
-        val bandwidthMeter = DefaultBandwidthMeter.Builder(appContext)
+        bandwidthMeter = DefaultBandwidthMeter.Builder(appContext)
             .setInitialBitrateEstimate(INITIAL_BITRATE_BPS)
             .build()
 
@@ -1048,7 +1049,8 @@ class MediaPlaybackSession(
             initialResumeSeconds = initialResumeSec,
             enablePrefetch = excerptLengthSec == null,
             diskCache = if (excerptLengthSec == null) VideoDiskCache.getInstance(appContext) else null,
-            bypassManifestDiskCache = bypassManifest
+            bypassManifestDiskCache = bypassManifest,
+            prefetchTransferListener = bandwidthMeter.transferListener
         )
         activeMediaLoader = dataSourceFactory
         dataSourceFactory.warmupPrimaryManifest()
@@ -1233,6 +1235,9 @@ class MediaPlaybackSession(
         }
         player.seekTo(targetMs)
         _timeline.value = tl.copy(elapsed = clamped)
+        if (wantsPlayback) {
+            armBufferingTimeout()
+        }
     }
 
     fun skip(deltaSeconds: Int) {

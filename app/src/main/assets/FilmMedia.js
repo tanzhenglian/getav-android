@@ -239,14 +239,14 @@
     if (!sources.length) return null;
 
     const qualitySpec = {
-      "4k": {height: 2160, width: 3840, bandwidth: 4500000, name: "4K"},
-      "2160p": {height: 2160, width: 3840, bandwidth: 4500000, name: "2160p"},
-      "1440p": {height: 1440, width: 2560, bandwidth: 2600000, name: "1440p"},
-      "1080p": {height: 1080, width: 1920, bandwidth: 1400000, name: "1080p"},
-      "720p": {height: 720, width: 1280, bandwidth: 850000, name: "720p"},
-      "480p": {height: 480, width: 854, bandwidth: 450000, name: "480p"},
-      "360p": {height: 360, width: 640, bandwidth: 300000, name: "360p"},
-      "240p": {height: 240, width: 426, bandwidth: 180000, name: "240p"}
+      "4k": {height: 2160, width: 3840, bandwidth: 12000000, name: "4K"},
+      "2160p": {height: 2160, width: 3840, bandwidth: 12000000, name: "2160p"},
+      "1440p": {height: 1440, width: 2560, bandwidth: 8000000, name: "1440p"},
+      "1080p": {height: 1080, width: 1920, bandwidth: 5500000, name: "1080p"},
+      "720p": {height: 720, width: 1280, bandwidth: 2400000, name: "720p"},
+      "480p": {height: 480, width: 854, bandwidth: 1100000, name: "480p"},
+      "360p": {height: 360, width: 640, bandwidth: 650000, name: "360p"},
+      "240p": {height: 240, width: 426, bandwidth: 380000, name: "240p"}
     };
 
     const sourceFamily = rawType => {

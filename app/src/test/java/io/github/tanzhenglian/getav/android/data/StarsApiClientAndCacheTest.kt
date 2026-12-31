@@ -1387,4 +1387,153 @@ class StarsApiClientAndCacheTest {
             serverJob.cancel()
         }
     }
+
+    @OptIn(UnstableApi::class)
+    @Test
+    fun crossQualitySeekCancelsAbandonedPrefetchAndPrefetchSamplesRealNetworkBytes() = runBlocking {
+        val hi1Started = AtomicBoolean(false)
+        val hi1CompletedFullWrite = AtomicBoolean(false)
+        val server = ServerSocket(0, 32, InetAddress.getByName("127.0.0.1"))
+        val port = server.localPort
+        val baseUrl = "http://127.0.0.1:$port"
+
+        val hiManifest = """
+            #EXTM3U
+            #EXT-X-VERSION:3
+            #EXTINF:6.0,
+            $baseUrl/hi0.ts
+            #EXTINF:6.0,
+            $baseUrl/hi1.ts
+        """.trimIndent().toByteArray()
+        val loManifest = """
+            #EXTM3U
+            #EXT-X-VERSION:3
+            #EXTINF:6.0,
+            $baseUrl/lo0.ts
+            #EXTINF:6.0,
+            $baseUrl/lo1.ts
+            #EXTINF:6.0,
+            $baseUrl/lo2.ts
+        """.trimIndent().toByteArray()
+
+        val serverJob = launch(Dispatchers.IO) {
+            while (!server.isClosed) {
+                val socket = runCatching { server.accept() }.getOrNull() ?: break
+                launch(Dispatchers.IO) {
+                    socket.use { sock ->
+                        val reader = BufferedReader(InputStreamReader(sock.getInputStream()))
+                        val requestLine = reader.readLine() ?: return@use
+                        while (true) {
+                            val h = reader.readLine() ?: break
+                            if (h.isEmpty()) break
+                        }
+                        val path = requestLine.split(" ").getOrNull(1).orEmpty()
+                        val out = sock.getOutputStream()
+                        fun send(body: ByteArray) {
+                            val hdr = "HTTP/1.1 200 OK\r\nContent-Length: ${body.size}\r\nConnection: close\r\n\r\n"
+                            out.write(hdr.toByteArray(Charsets.US_ASCII))
+                            out.write(body)
+                            out.flush()
+                        }
+                        when (path) {
+                            "/hi.m3u8" -> send(hiManifest)
+                            "/lo.m3u8" -> send(loManifest)
+                            "/hi0.ts" -> send("hi-zero".toByteArray())
+                            "/lo0.ts" -> send("lo-zero".toByteArray())
+                            "/lo1.ts" -> send("lo-one-ok".toByteArray())
+                            "/lo2.ts" -> send(ByteArray(32_768) { 5 })
+                            "/hi1.ts" -> {
+                                hi1Started.set(true)
+                                val chunk = ByteArray(4096) { 9 }
+                                val totalLen = chunk.size * 20
+                                val hdr = "HTTP/1.1 200 OK\r\nContent-Length: $totalLen\r\nConnection: close\r\n\r\n"
+                                runCatching {
+                                    out.write(hdr.toByteArray(Charsets.US_ASCII))
+                                    out.flush()
+                                    repeat(20) {
+                                        Thread.sleep(40L)
+                                        out.write(chunk)
+                                        out.flush()
+                                    }
+                                    hi1CompletedFullWrite.set(true)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        val source = FilmSource(
+            url = "$baseUrl/hi.m3u8",
+            page = "https://example.invalid/watch",
+            userAgent = "TestUA",
+            isHls = true,
+            masterPlaylist = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=5500000,RESOLUTION=1920x1080\n$baseUrl/hi.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=1100000,RESOLUTION=854x480\n$baseUrl/lo.m3u8\n"
+        )
+        val sampledPrefetches = ConcurrentHashMap<String, Long>()
+        val loader = MultiChannelMediaLoader(
+            filmSource = source,
+            syntheticMasterUrl = "https://getav-master.invalid/master.m3u8",
+            enablePrefetch = true,
+            diskCache = null,
+            cookieProvider = { null }
+        )
+        loader.onPrefetchNetworkSampleForTest = { url, bytes -> sampledPrefetches[url] = bytes }
+        try {
+            val ds = loader.createTestDataSource()
+            // 索引高低清两个播放列表，并先读取 hi0（建立 hi 为当前播放画质）
+            ds.openUrlForTest("$baseUrl/lo.m3u8")
+            ds.close()
+            ds.openUrlForTest("$baseUrl/hi.m3u8")
+            ds.close()
+            ds.openUrlForTest("$baseUrl/hi0.ts")
+            val buf = ByteArray(128)
+            while (ds.read(buf, 0, buf.size) != C.RESULT_END_OF_INPUT) {}
+            ds.close()
+
+            // 快进到 7s（按旧画质 hi 启动慢速 hi1 预热）
+            loader.prepareForSeek(7.0)
+            var waited = 0
+            while (!hi1Started.get() && waited < 1000) {
+                delay(20L)
+                waited += 20
+            }
+            assertTrue("hi1 seek prewarm should have started", hi1Started.get())
+
+            // 前台 Auto ABR 切到低清拉 lo1.ts：必须立刻取消废弃的高清 hi1 预热，不再继续完整下载
+            ds.openUrlForTest("$baseUrl/lo1.ts")
+            val nLo = ds.read(buf, 0, buf.size)
+            assertEquals("lo-one-ok", String(buf, 0, nLo))
+            assertEquals(C.RESULT_END_OF_INPUT, ds.read(buf, 0, buf.size))
+            ds.close()
+
+            delay(350L)
+            assertFalse("Abandoned hi1 prefetch must be cancelled on cross-quality seek", hi1CompletedFullWrite.get())
+            // lo1 下完后触发 lo2 预取，应记录到真实网络预取字节采样（32 KiB）
+            assertEquals(32_768L, sampledPrefetches["$baseUrl/lo2.ts"])
+        } finally {
+            loader.release()
+            runCatching { server.close() }
+            serverJob.cancel()
+        }
+    }
+
+    @Test
+    fun catalogAndFilmMediaJsDeclareCalibratedHighBitrates() {
+        val catalogFile = listOf(
+            File("src/main/assets/Catalog.js"),
+            File("app/src/main/assets/Catalog.js")
+        ).first { it.isFile }
+        val filmMediaFile = listOf(
+            File("src/main/assets/FilmMedia.js"),
+            File("app/src/main/assets/FilmMedia.js")
+        ).first { it.isFile }
+        for (js in listOf(catalogFile.readText(), filmMediaFile.readText())) {
+            assertTrue(js.contains("bandwidth: 12000000"))
+            assertTrue(js.contains("bandwidth: 5500000"))
+            assertTrue(js.contains("bandwidth: 2400000"))
+            assertTrue(js.contains("bandwidth: 1100000"))
+        }
+    }
 }
