@@ -129,12 +129,28 @@ data class NavigationGroup(
 }
 
 @Serializable
+data class ResolvedSubtitleTrack(
+    val url: String,
+    val label: String = "字幕",
+    val lang: String = "zh"
+)
+
+@Serializable
+data class ResolvedFilmMedia(
+    val url: String,
+    val masterPlaylist: String? = null,
+    val isHls: Boolean = true,
+    val subtitles: List<ResolvedSubtitleTrack> = emptyList()
+)
+
+@Serializable
 data class FilmMetadata(
     val title: String? = null,
     val cover: String? = null,
     val actors: List<CatalogLink> = emptyList(),
     val tags: List<CatalogLink> = emptyList(),
-    val hasRelatedSection: Boolean = false
+    val hasRelatedSection: Boolean = false,
+    val media: ResolvedFilmMedia? = null
 )
 
 enum class CatalogPage(val mode: String) {

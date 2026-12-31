@@ -166,6 +166,8 @@ fun InlinePlayerStage(
     val qualityOptions by session.videoQualityOptions.collectAsState()
     val selectedQuality by session.selectedQuality.collectAsState()
     val activeVideoHeight by session.activeVideoHeight.collectAsState()
+    val offlineBadgeLabel by session.offlineBadgeLabel.collectAsState()
+    val hasWebView by session.hasWebViewFlow.collectAsState()
 
     val coroutineScope = rememberCoroutineScope()
     var controlsVisible by remember { mutableStateOf(true) }
@@ -331,7 +333,7 @@ fun InlinePlayerStage(
             return@Box
         }
 
-        if (mode == PlaybackMode.Loading && session.hasWebView) {
+        if (mode == PlaybackMode.Loading && hasWebView) {
             WebViewContainer(
                 webView = session.webView,
                 modifier = Modifier
@@ -820,14 +822,16 @@ fun InlinePlayerStage(
                             }
                             Spacer(modifier = Modifier.weight(1f))
                             Box {
+                                val badgeText = offlineBadgeLabel ?: qualityBadgeLabel
+                                val isOffline = offlineBadgeLabel != null
                                 Text(
-                                    text = qualityBadgeLabel,
-                                    color = Color.White.copy(alpha = 0.90f),
+                                    text = badgeText,
+                                    color = if (isOffline) Color(0xFF4ADE80) else Color.White.copy(alpha = 0.90f),
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.Medium,
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(6.dp))
-                                        .clickable {
+                                        .clickable(enabled = !isOffline) {
                                             cancelAutoHide()
                                             qualityMenuOpen = true
                                         }
@@ -841,7 +845,7 @@ fun InlinePlayerStage(
                                     }
                                 ) {
                                     DropdownMenuItem(
-                                        text = { Text("最高清（推荐 · 480p 秒开升清）") },
+                                        text = { Text("最高清（推荐 · 原画直出）") },
                                         trailingIcon = if (selectedQuality == VideoQualitySelection.Highest) {
                                             { Icon(Icons.Default.Check, contentDescription = null, tint = Rose) }
                                         } else null,

@@ -34,16 +34,20 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.net.URI
+import java.net.URLEncoder
+import java.nio.charset.StandardCharsets
 import java.util.Locale
+import kotlin.math.roundToInt
 
 sealed class CatalogState {
     data object Loading : CatalogState()
     data object Ready : CatalogState()
     data object Website : CatalogState()
-    data class Error(val message: String) : CatalogState()
+    data class Error(val message: String, val isRateLimited: Boolean = false) : CatalogState()
 }
 
 sealed class CatalogContinuationState {
@@ -77,6 +81,26 @@ private data class MergeDirResult(
     val changedExisting: Boolean,
     val newlyPortraited: List<CatalogLink>,
     val appended: List<CatalogLink>
+)
+
+@Serializable
+private data class RelatedCardsEnvelope(
+    val success: Boolean? = null,
+    val movies: List<RelatedCardMovie>? = null
+)
+
+@Serializable
+private data class RelatedCardMovie(
+    val id: String,
+    val title: String? = null,
+    val img: String? = null,
+    val localImg: String? = null,
+    val durationFormatted: String? = null,
+    val durationSeconds: Double? = null,
+    val previewVideoUrl: String? = null,
+    val localM3u8PathUc: String? = null,
+    val localM3u8Path4k: String? = null,
+    val subtitleLanguages: List<String>? = null
 )
 
 class CatalogSession(
@@ -646,14 +670,14 @@ class CatalogSession(
                 val fetched = SiteFetcher.fetchAndExtract(url, mode)
                 if (!isActive || pageGeneration != gen) return@launch
                 if (fetched?.ipBanned == true) {
-                    reportFailure(SiteFetcher.IP_BANNED_USER_MESSAGE)
+                    reportFailure(SiteFetcher.IP_BANNED_USER_MESSAGE, isRateLimited = true)
                     return@launch
                 }
                 if (fetched != null) {
                     val decoded = decode(fetched.raw)
                     if (!isActive || pageGeneration != gen) return@launch
                     if (decoded?.listing?.ipBanned == true) {
-                        reportFailure(SiteFetcher.IP_BANNED_USER_MESSAGE)
+                        reportFailure(SiteFetcher.IP_BANNED_USER_MESSAGE, isRateLimited = true)
                         return@launch
                     }
                     if (decoded != null && decoded.listing.gate != true) {
@@ -702,7 +726,7 @@ class CatalogSession(
                 val fetched = SiteFetcher.fetchAndExtract(url, CatalogPage.DETAIL.mode)
                 if (!isActive || pageGeneration != gen) return@launch
                 if (fetched?.ipBanned == true) {
-                    reportFailure(SiteFetcher.IP_BANNED_USER_MESSAGE)
+                    reportFailure(SiteFetcher.IP_BANNED_USER_MESSAGE, isRateLimited = true)
                     return@launch
                 }
                 if (fetched != null &&
@@ -713,7 +737,7 @@ class CatalogSession(
                     val decoded = decode(fetched.raw)
                     if (!isActive || pageGeneration != gen) return@launch
                     if (decoded?.listing?.ipBanned == true) {
-                        reportFailure(SiteFetcher.IP_BANNED_USER_MESSAGE)
+                        reportFailure(SiteFetcher.IP_BANNED_USER_MESSAGE, isRateLimited = true)
                         return@launch
                     }
                     val detail = decoded?.listing?.detail
@@ -723,17 +747,19 @@ class CatalogSession(
                             cover = detail.cover,
                             actors = detail.actors.filter { Site.allows(it.url) },
                             tags = detail.tags.filter { Site.allows(it.url) },
-                            hasRelatedSection = detail.hasRelatedSection
+                            hasRelatedSection = detail.hasRelatedSection,
+                            media = detail.media
                         )
                         val related = mergeDuplicates(decoded.films)
                         if (related.isNotEmpty()) {
                             _films.value = related
-                            CoverCache.prefetchFilms(related, limit = 6)
-                            enrichRelatedChipsIfNeeded(related)
+                            // 视频起播期间延后 1.2s 再拉取推荐封面，让首屏视频 Manifest 与首片独占出口带宽
+                            val deferMs = if (detail.media != null) 1_200L else 0L
+                            enrichRelatedChipsIfNeeded(related, delayMs = deferMs)
                         }
                         _state.value = CatalogState.Ready
                         resetRecovery()
-                        if (related.isNotEmpty()) {
+                        if (related.isNotEmpty() || !detail.hasRelatedSection) {
                             _finishedReadingRelated.value = true
                             return@launch
                         }
@@ -817,41 +843,88 @@ class CatalogSession(
         cancelReading()
     }
 
-    private fun enrichRelatedChipsIfNeeded(related: List<Film>) {
+    /**
+     * GetAV 详情页「相似推荐」SSR 仅含番号链接，通过单次批量接口 `/api/recommendations/cards` 一次性补齐最多 24 部封面、标题、时长与角标，
+     * 并在视频起播期间延后 1.2s 触发，避免与首屏视频流争抢带宽（同时将原 8 次详情页抓取降为 1 次）。
+     */
+    private fun enrichRelatedChipsIfNeeded(related: List<Film>, delayMs: Long = 0L) {
         if (page != CatalogPage.DETAIL || !SiteFetcher.isAvailable) return
-        val targets = related.filter { it.cover == null && it.libraryKey !in attemptedEnrichKeys }.take(8)
-        if (targets.isEmpty()) return
+        val targets = related.filter { it.cover == null && it.libraryKey !in attemptedEnrichKeys }.take(24)
+        if (targets.isEmpty()) {
+            if (delayMs == 0L) {
+                CoverCache.prefetchFilms(related, limit = 6)
+            } else {
+                val gen = pageGeneration
+                scope.launch {
+                    delay(delayMs)
+                    if (!isActive || pageGeneration != gen) return@launch
+                    CoverCache.prefetchFilms(related, limit = 6)
+                }
+            }
+            return
+        }
         if (enrichRelatedJob?.isActive == true) return
+        val codesParam = URLEncoder.encode(targets.joinToString(",") { it.code }, StandardCharsets.UTF_8.name())
+        val cardsUrl = "https://${Site.activeHost}/api/recommendations/cards?ids=$codesParam&locale=zh"
+        targets.forEach { attemptedEnrichKeys.add(it.libraryKey) }
         val gen = pageGeneration
         enrichRelatedJob = scope.launch {
             try {
-                for (target in targets) {
-                    if (!isActive || pageGeneration != gen) return@launch
-                    attemptedEnrichKeys.add(target.libraryKey)
-                    val fetched = SiteFetcher.fetchAndExtract(target.url, CatalogPage.DETAIL.mode) ?: continue
-                    if (fetched.ipBanned) {
-                        // 遭遇站点限流/封禁时立刻停止剩余补图请求，避免连续触发风控
-                        break
+                if (delayMs > 0L) {
+                    delay(delayMs)
+                }
+                if (!isActive || pageGeneration != gen) return@launch
+                val outcome = SiteFetcher.fetchJson(
+                    url = cardsUrl,
+                    preferredWebView = if (hasWebView) webView else null,
+                    preferredUrl = currentUrl,
+                    timeoutMs = 10_000L
+                )
+                if (!isActive || pageGeneration != gen) return@launch
+                val rawBody = (outcome as? JsonFetchOutcome.Data)?.body ?: return@launch
+                val envelope = runCatching { json.decodeFromString<RelatedCardsEnvelope>(rawBody) }.getOrNull()
+                val movies = envelope?.movies.orEmpty()
+                if (movies.isEmpty()) return@launch
+
+                val cardByKey = movies.associateBy { it.id.lowercase(Locale.ROOT) }
+                val enrichedBatch = mutableListOf<Film>()
+                var changed = false
+                val updated = _films.value.map { item ->
+                    val movie = cardByKey[item.libraryKey] ?: return@map item
+                    val cover = resolveRelatedStaticUrl(movie.localImg) ?: resolveRelatedStaticUrl(movie.img)
+                    val preview = resolveRelatedStaticUrl(movie.previewVideoUrl)
+                    val duration = formatRelatedDuration(movie.durationFormatted, movie.durationSeconds)
+                    val badges = buildList {
+                        if (!movie.localM3u8Path4k.isNullOrBlank()) add("4K")
+                        if (!movie.localM3u8PathUc.isNullOrBlank() ||
+                            movie.previewVideoUrl?.contains("-uc_", ignoreCase = true) == true
+                        ) {
+                            add("无码")
+                        }
+                        if (movie.subtitleLanguages?.any { it.lowercase(Locale.ROOT).startsWith("zh") } == true) {
+                            add("字幕")
+                        }
                     }
-                    if (!isActive || pageGeneration != gen) return@launch
-                    val decoded = decode(fetched.raw) ?: continue
-                    if (decoded.listing.ipBanned == true) {
-                        // HTTP 200 封禁提示页同样立即终止剩余补图请求
-                        break
-                    }
-                    val meta = decoded.listing.detail ?: continue
-                    val enriched = target.copy(
-                        title = meta.title?.takeIf { it.isNotBlank() } ?: target.title,
-                        cover = meta.cover ?: target.cover
+                    val newer = Film(
+                        url = item.url,
+                        title = movie.title?.takeIf { it.isNotBlank() } ?: item.title,
+                        badges = badges,
+                        cover = cover,
+                        preview = preview,
+                        duration = duration,
+                        group = item.group
                     )
-                    if (enriched != target) {
-                        val updated = _films.value.map { item ->
-                            if (item.libraryKey == target.libraryKey) item.mergeFrom(enriched).first else item
-                        }
-                        _films.value = updated
-                        if (enriched.cover != null) {
-                            CoverCache.prefetchFilms(listOf(enriched), limit = 1)
-                        }
+                    val (merged, didChange) = item.mergeFrom(newer, replaceCover = true)
+                    if (didChange) {
+                        changed = true
+                        if (merged.cover != null) enrichedBatch.add(merged)
+                    }
+                    merged
+                }
+                if (changed) {
+                    _films.value = updated
+                    if (enrichedBatch.isNotEmpty()) {
+                        CoverCache.prefetchFilms(enrichedBatch, limit = 12)
                     }
                 }
             } finally {
@@ -927,6 +1000,13 @@ class CatalogSession(
         readPage()
     }
 
+    override fun onMainFrameHttpError(statusCode: Int, url: String?) {
+        if (!active || fastFetchJob != null) return
+        if (statusCode == 429) {
+            reportFailure(SiteFetcher.RATE_LIMITED_USER_MESSAGE, isRateLimited = true)
+        }
+    }
+
     override fun onNavigationFailed(description: String, isNetworkError: Boolean) {
         if (isNetworkError) {
             recover(description)
@@ -935,7 +1015,7 @@ class CatalogSession(
         }
     }
 
-    fun abortForExternalError(message: String) {
+    fun abortForExternalError(message: String, isRateLimited: Boolean = false) {
         resetRecovery()
         cancelReading()
         pendingPage = null
@@ -944,11 +1024,11 @@ class CatalogSession(
             _finishedReadingRelated.value = true
         }
         if (_state.value != CatalogState.Ready) {
-            _state.value = CatalogState.Error(message)
+            _state.value = CatalogState.Error(message, isRateLimited = isRateLimited)
         }
     }
 
-    private fun reportFailure(description: String) {
+    private fun reportFailure(description: String, isRateLimited: Boolean = false) {
         readGeneration++
         readingJob?.cancel()
         readingJob = null
@@ -957,7 +1037,7 @@ class CatalogSession(
             if (stagingShortHomeFirstBatch) {
                 stagingShortHomeFirstBatch = false
                 _continuation.value = CatalogContinuationState.Idle
-                _state.value = CatalogState.Error(description)
+                _state.value = CatalogState.Error(description, isRateLimited = isRateLimited)
             } else {
                 _continuation.value = CatalogContinuationState.Failed(description)
             }
@@ -969,7 +1049,7 @@ class CatalogSession(
             if (page == CatalogPage.DETAIL) {
                 _finishedReadingRelated.value = true
             }
-            _state.value = CatalogState.Error(description)
+            _state.value = CatalogState.Error(description, isRateLimited = isRateLimited)
         }
     }
 
@@ -1344,7 +1424,7 @@ class CatalogSession(
                     if (decoded != null) {
                         val listing = decoded.listing
                         if (listing.ipBanned == true) {
-                            reportFailure(SiteFetcher.IP_BANNED_USER_MESSAGE)
+                            reportFailure(SiteFetcher.IP_BANNED_USER_MESSAGE, isRateLimited = true)
                             return@launch
                         }
                         val filmsList = decoded.films
@@ -1407,7 +1487,8 @@ class CatalogSession(
                                 cover = detail.cover,
                                 actors = detail.actors.filter { Site.allows(it.url) },
                                 tags = detail.tags.filter { Site.allows(it.url) },
-                                hasRelatedSection = detail.hasRelatedSection
+                                hasRelatedSection = detail.hasRelatedSection,
+                                media = detail.media ?: _metadata.value?.media
                             )
                             val incomingRelated = mergeDuplicates(filmsList)
                             val existingByKey = _films.value.associateBy { it.libraryKey }
@@ -1675,6 +1756,36 @@ class CatalogSession(
     companion object {
         private const val HOME_INITIAL_TARGET_COUNT = 24
         private const val MAX_CONSECUTIVE_DUPLICATE_PAGES = 3
+        private const val STATIC_CDN_ORIGIN = "https://static.worldstatic.com"
+
+        private fun resolveRelatedStaticUrl(raw: String?): String? {
+            val trimmed = raw?.trim().orEmpty()
+            if (trimmed.isEmpty() || trimmed.contains("placeholder.", ignoreCase = true)) return null
+            if (trimmed.startsWith("https://", ignoreCase = true) || trimmed.startsWith("http://", ignoreCase = true)) {
+                return trimmed
+            }
+            if (trimmed.startsWith("/")) {
+                return STATIC_CDN_ORIGIN + trimmed
+            }
+            return null
+        }
+
+        private fun formatRelatedDuration(formatted: String?, seconds: Double?): String? {
+            if (!formatted.isNullOrBlank()) {
+                var clean = formatted.replace(Regex("""\.\d+$"""), "")
+                if (clean.startsWith("0") && clean.length >= 8 && clean[1] != ':') {
+                    clean = clean.drop(1)
+                }
+                if (clean.isNotEmpty()) return clean
+            }
+            if (seconds == null || !seconds.isFinite() || seconds <= 0.0) return null
+            val total = seconds.roundToInt()
+            val h = total / 3600
+            val m = (total % 3600) / 60
+            val s = total % 60
+            return if (h > 0) String.format(Locale.ROOT, "%d:%02d:%02d", h, m, s)
+            else String.format(Locale.ROOT, "%d:%02d", m, s)
+        }
 
         private fun replaceQueryParam(rawUrl: String, name: String, value: String): String? {
             val uri = runCatching { URI(rawUrl) }.getOrNull() ?: return null

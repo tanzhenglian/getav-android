@@ -130,8 +130,100 @@
     return null;
   }
 
+  function extractJsonArrayAt(text, openBracketIndex, rscEscaped) {
+    let depth = 0;
+    let inString = false;
+    let escaped = false;
+    for (let i = openBracketIndex; i < text.length; i++) {
+      const ch = text[i];
+      if (rscEscaped) {
+        if (inString) {
+          if (text.startsWith('\\\\\\"', i)) {
+            i += 2;
+            continue;
+          }
+          if (text.startsWith("\\\\", i)) {
+            i += 1;
+            continue;
+          }
+          if (text.startsWith('\\"', i)) {
+            inString = false;
+            i += 1;
+            continue;
+          }
+          if (ch === '"') return null;
+          continue;
+        }
+        if (text.startsWith('\\"', i)) {
+          inString = true;
+          i += 1;
+          continue;
+        }
+        if (ch === '"') return null;
+        if (ch === "[") {
+          depth++;
+        } else if (ch === "]") {
+          depth--;
+          if (depth === 0) return text.slice(openBracketIndex, i + 1);
+        }
+        continue;
+      }
+      if (inString) {
+        if (escaped) {
+          escaped = false;
+        } else if (ch === "\\") {
+          escaped = true;
+        } else if (ch === '"') {
+          inString = false;
+        }
+        continue;
+      }
+      if (ch === '"') {
+        inString = true;
+      } else if (ch === "[") {
+        depth++;
+      } else if (ch === "]") {
+        depth--;
+        if (depth === 0) return text.slice(openBracketIndex, i + 1);
+      }
+    }
+    return null;
+  }
+
+  function parseVideoSourcesFromScripts() {
+    for (const s of document.querySelectorAll("script")) {
+      const content = s.textContent || "";
+      if (!content.includes("videoSources")) continue;
+      const escapedIdx = content.indexOf('\\"videoSources\\":[');
+      if (escapedIdx >= 0) {
+        const start = content.indexOf("[", escapedIdx);
+        const slice = extractJsonArrayAt(content, start, true);
+        if (slice) {
+          try {
+            const decoded = JSON.parse('"' + slice + '"');
+            const parsed = JSON.parse(decoded);
+            if (Array.isArray(parsed) && parsed.length) return parsed;
+          } catch {}
+        }
+      }
+      const rawIdx = content.indexOf('"videoSources":[');
+      if (rawIdx >= 0) {
+        const start = content.indexOf("[", rawIdx);
+        const slice = extractJsonArrayAt(content, start, false);
+        if (slice) {
+          try {
+            const parsed = JSON.parse(slice);
+            if (Array.isArray(parsed) && parsed.length) return parsed;
+          } catch {}
+        }
+      }
+    }
+    return [];
+  }
+
   function buildMasterFromVideoSources(fiberMovie) {
-    const sources = Array.isArray(fiberMovie?.videoSources) ? fiberMovie.videoSources : [];
+    const fiberSources = Array.isArray(fiberMovie?.videoSources) ? fiberMovie.videoSources : [];
+    const sources = fiberSources.length ? fiberSources : parseVideoSourcesFromScripts();
     if (!sources.length) return null;
 
     const qualitySpec = {
@@ -145,21 +237,35 @@
       "240p": {height: 240, width: 426, bandwidth: 180000, name: "240p"}
     };
 
-    // 按版本前缀（如 uc-u / cn / raw / 4k）分组，选中最高优先级的版本组（与网站默认播放版本一致）
+    const sourceFamily = rawType => {
+      const t = String(rawType || "").trim().toLowerCase();
+      if (/cn|sub|中字|字幕/.test(t)) return "cn";
+      if (/^(?:uc|u(?:$|[_-])|cracked)/.test(t) || /uc|cracked|無碼|无码/.test(t)) return "uc";
+      return "raw";
+    };
+    const familyRank = (fam, maxHeight) => {
+      if (fam === "uc") return 0;
+      if (fam === "raw" && maxHeight >= 2160) return 1;
+      if (fam === "raw") return 2;
+      return 3;
+    };
+
+    // 默认优先无码（uc）-> 4K 原版 -> 原版 -> 中字（与 iOS 最新片源策略一致）
     const groups = new Map();
     for (const s of sources) {
+      if (String(s?.source || "").toLowerCase() === "streamtape") continue;
       const u = mediaURL(s?.url);
       if (!u) continue;
       const rawType = String(s.type || "default").toLowerCase();
       const qMatch = rawType.match(/(?:^|[_-])(4k|2160p|1440p|1080p|720p|480p|360p|240p)$/);
       const qKey = qMatch ? qMatch[1] : "";
       const spec = qKey ? qualitySpec[qKey] : null;
-      const versionKey = qMatch ? rawType.slice(0, qMatch.index) || "default" : rawType;
+      const fam = sourceFamily(rawType);
       const priority = Number(s.priority) || 0;
-      if (!groups.has(versionKey)) {
-        groups.set(versionKey, {maxPriority: priority, maxHeight: spec?.height || 0, variants: new Map()});
+      if (!groups.has(fam)) {
+        groups.set(fam, {fam, maxPriority: priority, maxHeight: spec?.height || 0, variants: new Map()});
       }
-      const g = groups.get(versionKey);
+      const g = groups.get(fam);
       if (priority > g.maxPriority) g.maxPriority = priority;
       if ((spec?.height || 0) > g.maxHeight) g.maxHeight = spec.height;
       const dedupeKey = spec ? String(spec.height) : u;
@@ -170,7 +276,7 @@
           priority,
           height: spec?.height || 0,
           width: spec?.width || 0,
-          bandwidth: spec?.bandwidth || 3000000,
+          bandwidth: spec?.bandwidth || 1400000,
           name: spec?.name || "default"
         });
       }
@@ -178,7 +284,10 @@
     if (!groups.size) return null;
 
     const bestGroup = [...groups.values()].sort((a, b) =>
-      (b.maxPriority - a.maxPriority) || (b.maxHeight - a.maxHeight) || (b.variants.size - a.variants.size)
+      (familyRank(a.fam, a.maxHeight) - familyRank(b.fam, b.maxHeight)) ||
+      (b.maxHeight - a.maxHeight) ||
+      (b.maxPriority - a.maxPriority) ||
+      (b.variants.size - a.variants.size)
     )[0];
     const variants = [...bestGroup.variants.values()].sort((a, b) => a.height - b.height);
     if (!variants.length) return null;
