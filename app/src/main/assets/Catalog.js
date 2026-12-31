@@ -730,47 +730,69 @@
     }
 
     function parseScriptJsonArray(key) {
-      const escapedNeedle = `\\"${key}\\":[`;
-      const rawNeedle = `"${key}":[`;
+      const escapedKey = `\\"${key}\\"`;
+      const rawKey = `"${key}"`;
+      const findArrayStartAfterKey = (content, afterKeyIdx) => {
+        let i = afterKeyIdx;
+        while (i < content.length && /\s/.test(content[i])) i++;
+        if (content[i] !== ":") return -1;
+        i++;
+        while (i < content.length && /\s/.test(content[i])) i++;
+        return content[i] === "[" ? i : -1;
+      };
       for (const s of d.querySelectorAll("script")) {
         const content = s.textContent || "";
         if (!content.includes(key)) continue;
         let searchFrom = 0;
         while (searchFrom < content.length) {
-          const escapedIdx = content.indexOf(escapedNeedle, searchFrom);
+          const escapedIdx = content.indexOf(escapedKey, searchFrom);
           if (escapedIdx < 0) break;
-          const start = escapedIdx + escapedNeedle.length - 1;
-          const slice = extractJsonArrayAt(content, start, true);
-          if (slice) {
-            try {
-              const decoded = JSON.parse('"' + slice + '"');
-              const parsed = JSON.parse(decoded);
-              if (Array.isArray(parsed) && parsed.length) return parsed;
-            } catch {}
+          const afterKey = escapedIdx + escapedKey.length;
+          const start = findArrayStartAfterKey(content, afterKey);
+          if (start >= 0) {
+            const slice = extractJsonArrayAt(content, start, true);
+            if (slice) {
+              try {
+                const decoded = JSON.parse('"' + slice + '"');
+                const parsed = JSON.parse(decoded);
+                if (Array.isArray(parsed) && parsed.length) return parsed;
+              } catch {}
+            }
           }
-          searchFrom = start + 1;
+          searchFrom = afterKey;
         }
         searchFrom = 0;
         while (searchFrom < content.length) {
-          const rawIdx = content.indexOf(rawNeedle, searchFrom);
+          const rawIdx = content.indexOf(rawKey, searchFrom);
           if (rawIdx < 0) break;
-          const start = rawIdx + rawNeedle.length - 1;
-          const slice = extractJsonArrayAt(content, start, false);
-          if (slice) {
-            try {
-              const parsed = JSON.parse(slice);
-              if (Array.isArray(parsed) && parsed.length) return parsed;
-            } catch {}
+          const afterKey = rawIdx + rawKey.length;
+          const start = findArrayStartAfterKey(content, afterKey);
+          if (start >= 0) {
+            const slice = extractJsonArrayAt(content, start, false);
+            if (slice) {
+              try {
+                const parsed = JSON.parse(slice);
+                if (Array.isArray(parsed) && parsed.length) return parsed;
+              } catch {}
+            }
           }
-          searchFrom = start + 1;
+          searchFrom = afterKey;
         }
       }
       return [];
     }
 
-    function cleanMediaHref(raw) {
+    function cleanMediaHref(raw, customBase) {
       if (!raw || typeof raw !== "string") return "";
-      const u = url(raw);
+      let u = null;
+      if (customBase) {
+        try {
+          const parsed = new URL(raw, customBase);
+          u = /^https?:$/.test(parsed.protocol) ? parsed : null;
+        } catch {}
+      } else {
+        u = url(raw);
+      }
       if (!u || u.username || u.password) return "";
       if (/(?:^|[/.\-_])(preview|trailer|thumbnail|ads?|preroll|vast|banner|promo)(?:[/.\-_]|$)/i.test(u.pathname)) return "";
       if (/(?:doubleclick|googlesyndication|exoclick|juicyads|trafficjunky|camsk5|stripchat|chaturbate)/i.test(u.hostname)) return "";
@@ -860,16 +882,35 @@
 
       // 提取字幕轨道（优先精校中字）
       const subByUrl = new Map();
-      const normalizeSubUrl = raw => {
+      const docBase = (() => {
+        const b = d.querySelector("base[href]")?.getAttribute("href");
+        if (b) {
+          try {
+            return new URL(b, baseHref).href;
+          } catch {}
+        }
+        return baseHref;
+      })();
+      const normalizeSubUrl = (raw, rootRelative = true) => {
         if (!raw || typeof raw !== "string") return "";
         const cleaned = raw.trim().replace(/\\\//g, "/").replace(/\\u0026/gi, "&").replace(/\\u002f/gi, "/");
         if (!cleaned) return "";
-        if (/^https?:\/\//i.test(cleaned) || cleaned.startsWith("/")) return cleaned;
+        if (!rootRelative || /^https?:\/\//i.test(cleaned) || cleaned.startsWith("/")) return cleaned;
         return "/" + cleaned;
       };
-      const addSub = (rawUrl, label, lang) => {
-        const u = cleanMediaHref(normalizeSubUrl(rawUrl));
-        if (!u || !/\.vtt(?:\?|$)/i.test(u)) return;
+      const addSub = (rawUrl, label, lang, rootRelative = true, resolveBase = null, allowProxy = false) => {
+        const u = cleanMediaHref(normalizeSubUrl(rawUrl, rootRelative), resolveBase);
+        if (!u) return;
+        const isVtt = /\.vtt(?:\?|$)/i.test(u);
+        const isSameSiteProxy = allowProxy && (() => {
+          try {
+            const parsed = new URL(u);
+            return onSite(parsed) && /^\/api\/subtitle-proxy(?:\/|$)/i.test(parsed.pathname);
+          } catch {
+            return false;
+          }
+        })();
+        if (!isVtt && !isSameSiteProxy) return;
         const lower = u.toLowerCase();
         const detectedLang = lang || (/\/zh[-_]?tw\.vtt/.test(lower) ? "zh-Hant" : /\/zh\.vtt/.test(lower) ? "zh" : "und");
         const detectedLabel = /\/refined\/zh\.vtt/.test(lower)
@@ -886,14 +927,19 @@
         if (!s || typeof s !== "object") continue;
         const candidate = s.filePath || s.path || s.url || s.src || "";
         if (candidate) {
-          const lang = String(s.language || s.lang || "");
-          const lbl = s.source === "refined" && /^zh/i.test(lang) ? "AI 精校中字" : String(s.label || "");
-          addSub(candidate, lbl, lang);
+          const lang = String(s.language || s.lang || "").trim();
+          const isRefined = String(s.source || "").toLowerCase() === "refined";
+          const lbl = isRefined && /^zh[-_]?tw|^zh[-_]?hant/i.test(lang)
+            ? "AI 精校繁中"
+            : isRefined && /^zh/i.test(lang)
+              ? "AI 精校中字"
+              : String(s.label || "");
+          addSub(candidate, lbl, lang, true, null, true);
         }
       }
       try {
         for (const t of d.querySelectorAll("track[src]")) {
-          addSub(t.getAttribute("src"), t.getAttribute("label") || "", t.getAttribute("srclang") || "");
+          addSub(t.getAttribute("src"), t.getAttribute("label") || "", t.getAttribute("srclang") || "", false, docBase);
         }
         const allScripts = [...d.querySelectorAll("script")]
           .map(s => s.textContent || "")
@@ -912,22 +958,43 @@
       const subPriority = track => {
         const u = (track.url || "").toLowerCase();
         const lang = (track.lang || "").toLowerCase();
-        if (/\/refined\/zh\.vtt(?:\?|$)/.test(u)) return 100;
-        if (/\/refined\/zh[-_]?tw\.vtt(?:\?|$)/.test(u)) return 90;
-        if (/\/refined\/[^/]+\.vtt(?:\?|$)/.test(u)) return 80;
+        const label = (track.label || "").toLowerCase();
+        if (/\/refined\/zh\.vtt(?:\?|$)/.test(u) || label.includes("精校中字")) return 100;
+        if (/\/refined\/zh[-_]?tw\.vtt(?:\?|$)/.test(u) || label.includes("精校繁中")) return 90;
+        if (/\/refined\/[^/]+\.vtt(?:\?|$)/.test(u) || label.includes("精校")) return 80;
         if (/\/zh\.vtt(?:\?|$)/.test(u) || lang === "zh" || lang === "zh-cn" || lang === "zh-hans") return 60;
         if (/\/zh[-_]?tw\.vtt(?:\?|$)/.test(u) || lang === "zh-hant" || lang === "zh-tw") return 50;
         return 10;
       };
       const subtitles = [...subByUrl.values()].sort((a, b) => subPriority(b) - subPriority(a)).slice(0, 8);
-      const subDiag = subtitles.length ? "" : `arr=${rawSubEntries.length} sample=${JSON.stringify(rawSubEntries[0] || null).slice(0, 120)}`;
+      const subDiag = subtitles.length ? "" : (() => {
+        const first = rawSubEntries[0];
+        const rawPath = first && typeof first === "object"
+          ? String(first.filePath || first.path || first.url || first.src || "")
+          : "";
+        const pathKind = !rawPath ? "none" : rawPath.split("?")[0].slice(0, 48);
+        return `arr=${rawSubEntries.length} path=${pathKind}`;
+      })();
       const isHls = !!masterPlaylist || /(?:\.m3u8|\/index\.txt)(?:\?|$)/i.test(highest.url);
       return {url: highest.url, masterPlaylist, isHls, subtitles, subDiag};
     }
 
     const ssrMedia = extractSsrMedia();
-    const recognized = !!(actors.size || tags.size || items.size || filmHeading || ssrMedia ||
-      root.querySelector("video, iframe, media-player, [data-media-player], .vds-video-layout, #player, [data-player], .plyr"));
+    const isOfflineErrorDoc = (() => {
+      if (loc.protocol === "chrome-error:") return true;
+      if (d.querySelector("#main-frame-error, .interstitial-wrapper, #error-code")) return true;
+      if (hasSiteContent || ssrMedia || actors.size || tags.size || items.size) return false;
+      const errPattern = /^(?:you are offline|offline|no internet|webpage not available|web page not available|err_[a-z0-9_]+|您已离线|未连接到互联网|无法访问此网站|网络连接已断开|网页无法打开)/i;
+      const headingText = compact(visibleText(filmHeading));
+      const docTitle = compact(d.title);
+      return errPattern.test(headingText) || errPattern.test(docTitle);
+    })();
+    const hasDetailPageChrome = !!d.querySelector('meta[property="og:title"], meta[property="og:image"], header nav, [data-video-id]');
+    const recognized = !isOfflineErrorDoc && !!(
+      actors.size || tags.size || items.size || ssrMedia ||
+      (filmHeading && (hasSiteContent || hasDetailPageChrome)) ||
+      root.querySelector("video, iframe, media-player, [data-media-player], .vds-video-layout, #player, [data-player], .plyr")
+    );
     if (!isInert && recognized && ![...items.values()].some(f => !!f.cover)) {
       const target = relatedDetails || root.lastElementChild;
       try { target?.scrollIntoView({block: "start"}); } catch {}

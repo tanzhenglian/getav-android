@@ -352,13 +352,13 @@ class CatalogSession(
         replaceListing(option.url)
     }
 
-    fun jump(pageNumber: Int) {
-        val ctrl = _controls.value ?: return
+    fun jump(pageNumber: Int): Boolean {
+        val ctrl = _controls.value ?: return false
         val maxPage = ctrl.lastPage ?: Int.MAX_VALUE
-        val base = ctrl.pageURL ?: return
-        if (pageNumber <= 0 || pageNumber > maxPage) return
-        val updatedUrl = replaceQueryParam(base, "page", pageNumber.toString()) ?: return
-        replaceListing(updatedUrl)
+        val base = ctrl.pageURL ?: return false
+        if (pageNumber <= 0 || pageNumber > maxPage) return false
+        val updatedUrl = replaceQueryParam(base, "page", pageNumber.toString()) ?: return false
+        return replaceListing(updatedUrl)
     }
 
     fun applyListingUrl(url: String) {
@@ -370,12 +370,13 @@ class CatalogSession(
         open()
     }
 
-    private fun replaceListing(url: String) {
-        if (!active || _state.value != CatalogState.Ready || !Site.allows(url)) return
+    private fun replaceListing(url: String): Boolean {
+        if (!active || _state.value != CatalogState.Ready || !Site.allows(url)) return false
         fallbackSearchUrl = null
         listStartUrl = url
         _currentListingUrl.value = url
         open()
+        return true
     }
 
     private fun dismissPendingHomeBanner() {
@@ -987,12 +988,12 @@ class CatalogSession(
     }
 
     override fun onNavigationCommitted(url: String?) {
-        if (!active || fastFetchJob != null) return
+        if (!active || needsRecovery || mainFrameLoadFailed || fastFetchJob != null) return
         readPage()
     }
 
     override fun onNavigationFinished(url: String?) {
-        if (needsRecovery || fastFetchJob != null) return
+        if (needsRecovery || mainFrameLoadFailed || fastFetchJob != null) return
         if (page == CatalogPage.HOME &&
             (readingJob != null || (_state.value == CatalogState.Ready && pendingPage == null && !awaitingHomeBatch))
         ) return
@@ -1785,6 +1786,11 @@ class CatalogSession(
             val s = total % 60
             return if (h > 0) String.format(Locale.ROOT, "%d:%02d:%02d", h, m, s)
             else String.format(Locale.ROOT, "%d:%02d", m, s)
+        }
+
+        fun withPageNumber(rawUrl: String, pageNumber: Int): String? {
+            if (pageNumber <= 0) return null
+            return replaceQueryParam(rawUrl, "page", pageNumber.toString())
         }
 
         private fun replaceQueryParam(rawUrl: String, name: String, value: String): String? {

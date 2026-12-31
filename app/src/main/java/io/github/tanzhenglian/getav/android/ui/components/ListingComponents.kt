@@ -105,7 +105,8 @@ fun CatalogSurface(
         if (!catalog.isRecommendationFeed && hasCatalogWebView && !showingSite) {
             WebViewContainer(
                 webView = catalog.webView,
-                modifier = Modifier.fillMaxSize()
+                modifier = Modifier.fillMaxSize(),
+                hideFromAccessibility = true
             )
         }
         Box(modifier = Modifier.fillMaxSize().background(Ink)) {

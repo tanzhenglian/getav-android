@@ -446,8 +446,8 @@ class MediaPlaybackSession(
             .setBandwidthMeter(bandwidthMeter)
             .setLoadControl(loadControl)
             .build()
-        // 允许 ±1 秒关键帧容差（与 iOS 对齐），大幅加快跨分片拖动与快进恢复速度
-        player.setSeekParameters(SeekParameters(1_000_000L, 1_000_000L))
+        // 默认允许 ±1 秒关键帧容差（与 iOS 对齐），大幅加快拖动与连续快进恢复速度
+        player.setSeekParameters(FAST_SEEK_PARAMETERS)
 
         player.addListener(object : Player.Listener {
             override fun onPlaybackStateChanged(playbackState: Int) {
@@ -669,6 +669,8 @@ class MediaPlaybackSession(
         return current to current.subtitles.firstOrNull()
     }
 
+    fun cachedSubtitleBytes(url: String): ByteArray? = activeMediaLoader?.cachedSubtitleBytes(url)
+
     /**
      * 使用本地已下载完成的离线影片目录 100% 离线播放（直接通过 Media3 FileDataSource 读取本地 index.m3u8 与 subtitle.vtt）。
      */
@@ -736,6 +738,7 @@ class MediaPlaybackSession(
                 .createMediaSource(mediaItem)
         }
 
+        player.setSeekParameters(FAST_SEEK_PARAMETERS)
         val startPositionMs = if (resumeTime.isFinite() && resumeTime > 0.5 && excerptLengthSec == null) {
             (resumeTime * 1000.0).toLong()
         } else {
@@ -1022,6 +1025,7 @@ class MediaPlaybackSession(
 
         _status.value = "正在缓冲"
         // 使用 4 个独立 OkHttp 连接池 + 主清 Manifest 提前预热去重 + 当前分片绝对优先的独立通道预取
+        player.setSeekParameters(FAST_SEEK_PARAMETERS)
         val startPositionMs = if (resumeTime.isFinite() && resumeTime > 0.5 && excerptLengthSec == null) {
             (resumeTime * 1000.0).toLong()
         } else {
@@ -1083,6 +1087,7 @@ class MediaPlaybackSession(
 
         // 直接按所选画质起播（默认最高清原画直出，不先降级到 480p 避免起播糊屏与中途切轨顿挫）
         applyTrackSelectionParameters(_selectedQuality.value)
+        player.setSeekParameters(FAST_SEEK_PARAMETERS)
 
         // 断点续播时原子传入 startPositionMs，避免 ExoPlayer 先下载第 0~3 片再跳转
         if (startPositionMs != C.TIME_UNSET) {
@@ -1204,17 +1209,17 @@ class MediaPlaybackSession(
         }
     }
 
-    fun seek(seconds: Double) {
+    fun seek(seconds: Double, exact: Boolean = false) {
         if (_mode.value != PlaybackMode.Native || !seconds.isFinite()) return
         val tl = _timeline.value
         if (!tl.canSeek) return
         skipCoalesceJob?.cancel()
         skipCoalesceJob = null
         pendingSkipTargetSec = null
-        executeSeekNow(seconds, tl)
+        executeSeekNow(seconds, tl, exact = exact)
     }
 
-    private fun executeSeekNow(seconds: Double, tl: PlaybackTimeline) {
+    private fun executeSeekNow(seconds: Double, tl: PlaybackTimeline, exact: Boolean = false) {
         val clamped = min(tl.end, max(tl.start, seconds))
         val targetMs = (clamped * 1000.0).toLong()
         resumeTime = clamped
@@ -1227,6 +1232,7 @@ class MediaPlaybackSession(
             // 目标尚未缓冲时，先通知加载器取消旧位置预取并主动预热目标分片，再驱动 ExoPlayer 跳转
             activeMediaLoader?.prepareForSeek(clamped)
         }
+        player.setSeekParameters(if (exact) EXACT_SEEK_PARAMETERS else FAST_SEEK_PARAMETERS)
         player.seekTo(targetMs)
         _timeline.value = tl.copy(elapsed = clamped)
         if (wantsPlayback) {
@@ -1422,5 +1428,7 @@ class MediaPlaybackSession(
         private const val MAX_DURATION_FOR_QUALITY_DECREASE_MS = 20_000
         private const val MIN_DURATION_TO_RETAIN_AFTER_DISCARD_MS = 20_000
         private const val ABR_BANDWIDTH_FRACTION = 0.85f
+        private val FAST_SEEK_PARAMETERS = SeekParameters(1_000_000L, 1_000_000L)
+        private val EXACT_SEEK_PARAMETERS = SeekParameters.EXACT
     }
 }

@@ -59,26 +59,27 @@
   function subtitlePriority(track) {
     const u = (track.url || "").toLowerCase();
     const lang = (track.lang || "").toLowerCase();
-    if (/\/refined\/zh\.vtt(?:\?|$)/.test(u)) return 100;
-    if (/\/refined\/zh[-_]?tw\.vtt(?:\?|$)/.test(u)) return 90;
-    if (/\/refined\/[^/]+\.vtt(?:\?|$)/.test(u)) return 80;
+    const label = (track.label || "").toLowerCase();
+    if (/\/refined\/zh\.vtt(?:\?|$)/.test(u) || label.includes("精校中字")) return 100;
+    if (/\/refined\/zh[-_]?tw\.vtt(?:\?|$)/.test(u) || label.includes("精校繁中")) return 90;
+    if (/\/refined\/[^/]+\.vtt(?:\?|$)/.test(u) || label.includes("精校")) return 80;
     if (/\/zh\.vtt(?:\?|$)/.test(u) || lang === "zh" || lang === "zh-cn" || lang === "zh-hans") return 60;
     if (/\/zh[-_]?tw\.vtt(?:\?|$)/.test(u) || lang === "zh-hant" || lang === "zh-tw") return 50;
     return 10;
   }
 
-  function normalizeSubUrl(raw) {
+  function normalizeSubUrl(raw, rootRelative = true) {
     if (!raw || typeof raw !== "string") return "";
     const cleaned = raw.trim().replace(/\\\//g, "/").replace(/\\u0026/gi, "&").replace(/\\u002f/gi, "/");
     if (!cleaned) return "";
-    if (/^https?:\/\//i.test(cleaned) || cleaned.startsWith("/")) return cleaned;
+    if (!rootRelative || /^https?:\/\//i.test(cleaned) || cleaned.startsWith("/")) return cleaned;
     return "/" + cleaned;
   }
 
   function collectSubtitles(main, fiberMovie) {
     const byUrl = new Map();
-    const addTrack = (rawUrl, label, lang) => {
-      const u = mediaURL(normalizeSubUrl(rawUrl));
+    const addTrack = (rawUrl, label, lang, rootRelative = true) => {
+      const u = mediaURL(normalizeSubUrl(rawUrl, rootRelative));
       if (!u) return;
       const lower = u.toLowerCase();
       const detectedLang = lang || (/\/zh[-_]?tw\.vtt/.test(lower) ? "zh-Hant" : /\/zh\.vtt/.test(lower) ? "zh" : "und");
@@ -97,9 +98,14 @@
         if (!s || typeof s !== "object") continue;
         const candidate = s.filePath || s.path || s.url || s.src || "";
         if (candidate) {
-          const lang = String(s.language || s.lang || "");
-          const lbl = s.source === "refined" && /^zh/i.test(lang) ? "AI 精校中字" : String(s.label || "");
-          addTrack(candidate, lbl, lang);
+          const lang = String(s.language || s.lang || "").trim();
+          const isRefined = String(s.source || "").toLowerCase() === "refined";
+          const lbl = isRefined && /^zh[-_]?tw|^zh[-_]?hant/i.test(lang)
+            ? "AI 精校繁中"
+            : isRefined && /^zh/i.test(lang)
+              ? "AI 精校中字"
+              : String(s.label || "");
+          addTrack(candidate, lbl, lang, true);
         }
       }
     };
@@ -107,7 +113,7 @@
     ingestSubtitleObjects(resolvedFiber?.subtitles);
     ingestSubtitleObjects(parseScriptJsonArray("subtitles"));
     for (const t of document.querySelectorAll("track[src]")) {
-      addTrack(t.getAttribute("src"), t.label || t.getAttribute("label") || "", t.srclang || t.getAttribute("srclang") || "");
+      addTrack(t.getAttribute("src"), t.label || t.getAttribute("label") || "", t.srclang || t.getAttribute("srclang") || "", false);
     }
     for (const e of performance.getEntriesByType("resource")) {
       if (/\.vtt(?:\?|$)/i.test(e.name)) {
@@ -142,8 +148,12 @@
       const arr = parseScriptJsonArray("subtitles");
       const tracks = document.querySelectorAll("track").length;
       const fSubs = Array.isArray(f?.subtitles) ? f.subtitles : [];
-      const sample = fSubs[0] || arr[0] || null;
-      return `fiber=${fSubs.length} arr=${arr.length} track=${tracks} sample=${JSON.stringify(sample).slice(0, 120)}`;
+      const first = fSubs[0] || arr[0] || null;
+      const rawPath = first && typeof first === "object"
+        ? String(first.filePath || first.path || first.url || first.src || "")
+        : "";
+      const pathKind = !rawPath ? "none" : rawPath.split("?")[0].slice(0, 48);
+      return `fiber=${fSubs.length} arr=${arr.length} track=${tracks} path=${pathKind}`;
     } catch {
       return "";
     }
@@ -232,39 +242,53 @@
   }
 
   function parseScriptJsonArray(key) {
-    const escapedNeedle = `\\"${key}\\":[`;
-    const rawNeedle = `"${key}":[`;
+    const escapedKey = `\\"${key}\\"`;
+    const rawKey = `"${key}"`;
+    const findArrayStartAfterKey = (content, afterKeyIdx) => {
+      let i = afterKeyIdx;
+      while (i < content.length && /\s/.test(content[i])) i++;
+      if (content[i] !== ":") return -1;
+      i++;
+      while (i < content.length && /\s/.test(content[i])) i++;
+      return content[i] === "[" ? i : -1;
+    };
     for (const s of document.querySelectorAll("script")) {
       const content = s.textContent || "";
       if (!content.includes(key)) continue;
       let searchFrom = 0;
       while (searchFrom < content.length) {
-        const escapedIdx = content.indexOf(escapedNeedle, searchFrom);
+        const escapedIdx = content.indexOf(escapedKey, searchFrom);
         if (escapedIdx < 0) break;
-        const start = escapedIdx + escapedNeedle.length - 1;
-        const slice = extractJsonArrayAt(content, start, true);
-        if (slice) {
-          try {
-            const decoded = JSON.parse('"' + slice + '"');
-            const parsed = JSON.parse(decoded);
-            if (Array.isArray(parsed) && parsed.length) return parsed;
-          } catch {}
+        const afterKey = escapedIdx + escapedKey.length;
+        const start = findArrayStartAfterKey(content, afterKey);
+        if (start >= 0) {
+          const slice = extractJsonArrayAt(content, start, true);
+          if (slice) {
+            try {
+              const decoded = JSON.parse('"' + slice + '"');
+              const parsed = JSON.parse(decoded);
+              if (Array.isArray(parsed) && parsed.length) return parsed;
+            } catch {}
+          }
         }
-        searchFrom = start + 1;
+        searchFrom = afterKey;
       }
       searchFrom = 0;
       while (searchFrom < content.length) {
-        const rawIdx = content.indexOf(rawNeedle, searchFrom);
+        const rawIdx = content.indexOf(rawKey, searchFrom);
         if (rawIdx < 0) break;
-        const start = rawIdx + rawNeedle.length - 1;
-        const slice = extractJsonArrayAt(content, start, false);
-        if (slice) {
-          try {
-            const parsed = JSON.parse(slice);
-            if (Array.isArray(parsed) && parsed.length) return parsed;
-          } catch {}
+        const afterKey = rawIdx + rawKey.length;
+        const start = findArrayStartAfterKey(content, afterKey);
+        if (start >= 0) {
+          const slice = extractJsonArrayAt(content, start, false);
+          if (slice) {
+            try {
+              const parsed = JSON.parse(slice);
+              if (Array.isArray(parsed) && parsed.length) return parsed;
+            } catch {}
+          }
         }
-        searchFrom = start + 1;
+        searchFrom = afterKey;
       }
     }
     return [];

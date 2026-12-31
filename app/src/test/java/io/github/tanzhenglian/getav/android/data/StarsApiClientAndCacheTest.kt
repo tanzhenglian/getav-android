@@ -12,6 +12,9 @@ import androidx.media3.exoplayer.source.MediaLoadData
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import io.github.tanzhenglian.getav.android.model.Film
 import io.github.tanzhenglian.getav.android.model.ListingPayload
+import io.github.tanzhenglian.getav.android.ui.components.FilmListingFilterState
+import io.github.tanzhenglian.getav.android.ui.components.ListingFilterContext
+import io.github.tanzhenglian.getav.android.web.CatalogSession
 import io.github.tanzhenglian.getav.android.web.CatalogState
 import io.github.tanzhenglian.getav.android.web.FilmSource
 import io.github.tanzhenglian.getav.android.web.HlsManifestParser
@@ -41,16 +44,20 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Test
 import java.io.File
 import java.io.IOException
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 
 class StarsApiClientAndCacheTest {
 
@@ -1660,5 +1667,871 @@ class StarsApiClientAndCacheTest {
                 serverJob.cancel()
             }
         }
+    }
+
+    @Test
+    fun offlineDownloadRules_ignoresAverageBandwidthRegardlessOfAttributeOrder() {
+        val avgFirst = """
+            #EXTM3U
+            #EXT-X-STREAM-INF:AVERAGE-BANDWIDTH=1000000,BANDWIDTH=4000000,RESOLUTION=1280x720
+            a.m3u8
+            #EXT-X-STREAM-INF:BANDWIDTH=2000000,AVERAGE-BANDWIDTH=900000,RESOLUTION=1280x720
+            b.m3u8
+        """.trimIndent()
+        val bwFirst = """
+            #EXTM3U
+            #EXT-X-STREAM-INF:BANDWIDTH=4000000,AVERAGE-BANDWIDTH=1000000,RESOLUTION=1280x720
+            a.m3u8
+            #EXT-X-STREAM-INF:BANDWIDTH=2000000,AVERAGE-BANDWIDTH=900000,RESOLUTION=1280x720
+            b.m3u8
+        """.trimIndent()
+        val baseUrl = "https://example.org/path/index.m3u8"
+        val r1 = OfflineDownloadRules.parseSelectableVariants(avgFirst, null, baseUrl)
+        val r2 = OfflineDownloadRules.parseSelectableVariants(bwFirst, null, baseUrl)
+        assertEquals(1, r1.size)
+        assertEquals("https://example.org/path/a.m3u8", r1[0].url)
+        assertEquals(4_000_000, r1[0].bandwidth)
+        assertEquals(r1, r2)
+    }
+
+    @Test
+    fun offlineDownloadRules_rejectsUnresolvableSegmentAndFailsDownloadInsteadOfCompleting() = runBlocking {
+        val badSpacePlaylist = """
+            #EXTM3U
+            #EXTINF:5,
+            a b.ts
+            #EXTINF:5,
+            b.ts
+            #EXT-X-ENDLIST
+        """.trimIndent()
+        val badPercentPlaylist = """
+            #EXTM3U
+            #EXTINF:5,
+            seg.ts?sig=abc%zx
+            #EXTINF:5,
+            b.ts
+            #EXT-X-ENDLIST
+        """.trimIndent()
+        for (bad in listOf(badSpacePlaylist, badPercentPlaylist)) {
+            try {
+                OfflineDownloadRules.parseAndRewritePlaylist(bad, "https://cdn.example.org/hls/index.m3u8")
+                fail("Expected IOException for unresolvable segment URI")
+            } catch (_: IOException) {
+                // expected
+            }
+        }
+
+        val tmpDir = Files.createTempDirectory("getav-offline-bad-seg").toFile()
+        val film = Film(
+            url = "https://example.org/zh/v/bad-001",
+            title = "BAD-001 Bad Segment Test"
+        )
+        val manager = OfflineDownloadManager(
+            rootDir = tmpDir,
+            diskCache = null,
+            defaultUserAgentProvider = { "TestUA" },
+            cookieProvider = { null },
+            bytesFetcher = { url, _ ->
+                if (url.endsWith("index.m3u8")) {
+                    FetchedOfflineBytes(badSpacePlaylist.toByteArray(Charsets.UTF_8), url)
+                } else {
+                    FetchedOfflineBytes("ok".toByteArray(Charsets.UTF_8), url)
+                }
+            }
+        )
+        try {
+            val variant = OfflineQualityVariant(
+                url = "https://cdn.example.org/hls/index.m3u8",
+                label = "1080p",
+                shortLabel = "1080p",
+                height = 1080,
+                bandwidth = 5_500_000
+            )
+            val source = FilmSource(
+                url = variant.url,
+                page = film.url,
+                userAgent = "TestUA",
+                isHls = true
+            )
+            manager.startDownload(film = film, variant = variant, source = source, subtitle = null)
+            manager.awaitJobForTest(film.libraryKey)
+            val record = manager.recordFor(film)
+            assertNotNull(record)
+            assertEquals(OfflineDownloadStatus.FAILED, record?.status)
+            val movieDir = File(tmpDir, OfflineDownloadRules.folderNameFor(film.libraryKey))
+            assertFalse("index.m3u8 must not be written when playlist has unresolvable segment", File(movieDir, "index.m3u8").exists())
+        } finally {
+            tmpDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun videoDiskCache_distinguishesCrossSchemePortsWhileNormalizingDefaultPorts() {
+        assertEquals(
+            VideoDiskCache.cacheKey("https://example.org/a"),
+            VideoDiskCache.cacheKey("https://example.org:443/a")
+        )
+        assertEquals(
+            VideoDiskCache.cacheKey("http://example.org/a"),
+            VideoDiskCache.cacheKey("http://example.org:80/a")
+        )
+        assertNotEquals(
+            VideoDiskCache.cacheKey("https://example.org/a"),
+            VideoDiskCache.cacheKey("https://example.org:80/a")
+        )
+        assertNotEquals(
+            VideoDiskCache.cacheKey("http://example.org/a"),
+            VideoDiskCache.cacheKey("http://example.org:443/a")
+        )
+
+        val tmpDir = Files.createTempDirectory("getav-port-cache").toFile()
+        try {
+            val cache = VideoDiskCache(tmpDir)
+            val bytesA = "https-default-443".toByteArray(Charsets.UTF_8)
+            val bytesB = "https-explicit-80".toByteArray(Charsets.UTF_8)
+            cache.writeSegmentAsync("https://example.org/a", bytesA)
+            cache.writeSegmentAsync("https://example.org:80/a", bytesB)
+            cache.flushForTest()
+            assertArrayEquals(bytesA, cache.readSegment("https://example.org/a"))
+            assertArrayEquals(bytesA, cache.readSegment("https://example.org:443/a"))
+            assertArrayEquals(bytesB, cache.readSegment("https://example.org:80/a"))
+        } finally {
+            tmpDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun listingFilterState_preservesAndResetsRouteFilterRoundTrip() {
+        val baseUrl = "https://getav.ws/zh/latest?sort=uploadDate&page=1"
+        val ctx = ListingFilterContext.resolve(baseUrl)
+        assertNotNull(ctx)
+        val initial = FilmListingFilterState.parse(baseUrl, ctx!!)
+        assertEquals(0, initial.activeFilterCount(ctx))
+
+        val applied = initial.copy(soloOnly = true)
+        val filteredUrl = applied.applying(baseUrl, ctx)
+        assertTrue(filteredUrl.contains("solo=1"))
+        val restored = FilmListingFilterState.parse(filteredUrl, ctx)
+        assertEquals(1, restored.activeFilterCount(ctx))
+        assertTrue(restored.soloOnly)
+
+        val clearedUrl = restored.resetFilters().applying(baseUrl, ctx)
+        assertFalse(clearedUrl.contains("solo=1"))
+        assertEquals(0, FilmListingFilterState.parse(clearedUrl, ctx).activeFilterCount(ctx))
+
+        // 显式跳页：替换已有 page=1 且保留筛选参数
+        val page2 = CatalogSession.withPageNumber(baseUrl, 2)
+        assertEquals("https://getav.ws/zh/latest?sort=uploadDate&page=2", page2)
+        val filteredPage3 = CatalogSession.withPageNumber(filteredUrl, 3)
+        assertNotNull(filteredPage3)
+        assertTrue(filteredPage3!!.contains("solo=1"))
+        assertTrue(filteredPage3.contains("page=3"))
+        assertFalse(filteredPage3.contains("page=1"))
+        assertNull(CatalogSession.withPageNumber(baseUrl, 0))
+    }
+
+    @Test
+    fun catalogAndFilmMediaJs_executeSubtitleParsingWithWhitespaceAndTrackRelativePaths() {
+        val catalogFile = listOf(
+            File("src/main/assets/Catalog.js"),
+            File("app/src/main/assets/Catalog.js")
+        ).first { it.isFile }
+        val filmMediaFile = listOf(
+            File("src/main/assets/FilmMedia.js"),
+            File("app/src/main/assets/FilmMedia.js")
+        ).first { it.isFile }
+
+        val nodeBin = listOf("/opt/homebrew/bin/node", "/usr/local/bin/node", "node").firstOrNull { candidate ->
+            runCatching {
+                val p = ProcessBuilder(candidate, "--version").start()
+                p.waitFor() == 0
+            }.getOrDefault(false)
+        } ?: throw AssertionError("Node.js is required to execute Catalog.js and FilmMedia.js regression assertions")
+
+        val script = """
+            const fs = require("fs");
+            const vm = require("vm");
+            const filmCode = fs.readFileSync(${Json.encodeToString(filmMediaFile.absolutePath)}, "utf8");
+            const catalogCode = fs.readFileSync(${Json.encodeToString(catalogFile.absolutePath)}, "utf8");
+
+            function runFilmMedia({ pageUrl, scripts, tracks }) {
+              const scriptEls = scripts.map(t => ({ textContent: t }));
+              const trackEls = tracks.map(t => ({
+                label: t.label || "",
+                srclang: t.srclang || "",
+                getAttribute(k) { return k === "src" ? t.src : k === "label" ? (t.label || "") : k === "srclang" ? (t.srclang || "") : ""; }
+              }));
+              const videoEl = {
+                clientWidth: 640, clientHeight: 360,
+                closest: () => null,
+                querySelectorAll: () => [],
+                getClientRects: () => [{width: 640, height: 360}]
+              };
+              const doc = {
+                baseURI: pageUrl,
+                addEventListener: () => {},
+                querySelector(sel) { return sel === "video" ? videoEl : null; },
+                querySelectorAll(sel) {
+                  if (sel === "script") return scriptEls;
+                  if (sel === "track[src]" || sel === "track") return trackEls;
+                  if (sel === "video") return [videoEl];
+                  return [];
+                }
+              };
+              const win = {
+                location: { href: pageUrl },
+                navigator: { userAgent: "TestUA" },
+                document: doc,
+                performance: { getEntriesByType: () => [] },
+                HTMLMediaElement: function(){},
+                HTMLVideoElement: function(){},
+                URL,
+                crypto: { randomUUID: () => "uuid" }
+              };
+              win.window = win;
+              win.top = win;
+              vm.runInNewContext(filmCode, win);
+              return win.missavFilm.inspect([], "active");
+            }
+
+            const baseSources = `"videoSources" : [ { "source": "tiktok", "type": "raw_1080p", "url": "https://static.worldstatic.com/cdn/v/1080/index.txt", "priority": 25 } ]`;
+
+            // 1. Whitespace, newlines, escaped RSC, and empty array in FilmMedia.js
+            const rCompact = runFilmMedia({
+              pageUrl: "https://example.org/movie/42",
+              scripts: [`{${'$'}{baseSources}, "subtitles":[{"filePath":"subs/zh.vtt","language":"zh","source":"refined"}]}`],
+              tracks: []
+            });
+            const rSpaced = runFilmMedia({
+              pageUrl: "https://example.org/movie/42",
+              scripts: [`{${'$'}{baseSources}, "subtitles" : \n  [ {"filePath":"subs/zh.vtt","language":"zh","source":"refined"} ]}`],
+              tracks: []
+            });
+            const rEscaped = runFilmMedia({
+              pageUrl: "https://example.org/movie/42",
+              scripts: [`self.__next_f.push([1, "{\\"videoSources\\" : [{\\"source\\":\\"tiktok\\",\\"type\\":\\"raw_1080p\\",\\"url\\":\\"https://static.worldstatic.com/cdn/v/1080/index.txt\\",\\"priority\\":25}], \\"subtitles\\" : [{\\"filePath\\":\\"subs/zh.vtt\\",\\"language\\":\\"zh\\",\\"source\\":\\"refined\\"}]}"]);`],
+              tracks: []
+            });
+            const rEmpty = runFilmMedia({
+              pageUrl: "https://example.org/movie/42",
+              scripts: [`{${'$'}{baseSources}, "subtitles": []}`],
+              tracks: []
+            });
+            if (JSON.stringify(rCompact.subtitles) !== JSON.stringify(rSpaced.subtitles)) throw new Error("spaced mismatch");
+            if (JSON.stringify(rCompact.subtitles) !== JSON.stringify(rEscaped.subtitles)) throw new Error("escaped mismatch");
+            if (rCompact.subtitles[0].url !== "https://example.org/subs/zh.vtt" || rCompact.subtitles[0].label !== "AI 精校中字") throw new Error("api root-relative failed");
+            if (rEmpty.subtitles.length !== 0) throw new Error("empty array should remain empty");
+
+            // 2. HTML <track> relative paths preserve page directory in FilmMedia.js
+            const rTracks = runFilmMedia({
+              pageUrl: "https://example.org/movie/42",
+              scripts: [`{${'$'}{baseSources}}`],
+              tracks: [
+                { src: "subs/zh.vtt", label: "Rel", srclang: "zh" },
+                { src: "./cur.vtt", label: "Dot", srclang: "zh" },
+                { src: "../shared/up.vtt", label: "Parent", srclang: "en" },
+                { src: "/root/abs.vtt", label: "Root", srclang: "ja" },
+                { src: "https://cdn.example.org/full.vtt?sig=1", label: "Full", srclang: "ko" }
+              ]
+            });
+            const trackUrls = rTracks.subtitles.map(s => s.url);
+            for (const expected of [
+              "https://example.org/movie/subs/zh.vtt",
+              "https://example.org/movie/cur.vtt",
+              "https://example.org/shared/up.vtt",
+              "https://example.org/root/abs.vtt",
+              "https://cdn.example.org/full.vtt?sig=1"
+            ]) {
+              if (!trackUrls.includes(expected)) throw new Error("Missing expected track URL: " + expected + " in " + JSON.stringify(trackUrls));
+            }
+
+            // 3. Catalog.js inert execution: spaced JSON + <track> with and without <base href>
+            function runCatalog({ pageUrl, baseTagHref, scripts, tracks }) {
+              const scriptEls = scripts.map(t => ({ textContent: t }));
+              const trackEls = tracks.map(t => ({
+                getAttribute(k) { return k === "src" ? t.src : k === "label" ? (t.label || "") : k === "srclang" ? (t.srclang || "") : ""; }
+              }));
+              const emptyNode = {
+                nodeType: 1, childNodes: [], textContent: "",
+                closest: () => null, matches: () => false, getAttribute: () => null,
+                querySelector: () => null, querySelectorAll: () => [],
+                lastElementChild: null
+              };
+              const doc = {
+                defaultView: null,
+                baseURI: pageUrl,
+                title: "TEST-001",
+                body: emptyNode,
+                querySelector(sel) {
+                  if (sel === "base[href]") return baseTagHref ? { getAttribute: () => baseTagHref } : null;
+                  if (sel === "main, [role=main]") return emptyNode;
+                  return null;
+                },
+                querySelectorAll(sel) {
+                  if (sel === "script") return scriptEls;
+                  if (sel === "track[src]") return trackEls;
+                  return [];
+                }
+              };
+              const fn = vm.runInNewContext(catalogCode, { URL, location: { href: pageUrl } });
+              return JSON.parse(fn("detail", doc, pageUrl, ["example.org"]));
+            }
+
+            const c1 = runCatalog({
+              pageUrl: "https://example.org/movie/42",
+              baseTagHref: null,
+              scripts: [`{${'$'}{baseSources}, "subtitles" : [ {"filePath":"subs/api.vtt","language":"zh"} ]}`],
+              tracks: [{ src: "subs/track.vtt", label: "Track", srclang: "zh" }, { src: "./local.vtt", label: "Dot", srclang: "en" }]
+            });
+            const c1Urls = c1.detail.media.subtitles.map(s => s.url);
+            for (const expected of [
+              "https://example.org/subs/api.vtt",
+              "https://example.org/movie/subs/track.vtt",
+              "https://example.org/movie/local.vtt"
+            ]) {
+              if (!c1Urls.includes(expected)) throw new Error("Catalog.js missing URL: " + expected + " in " + JSON.stringify(c1Urls));
+            }
+
+            const c2 = runCatalog({
+              pageUrl: "https://example.org/movie/42",
+              baseTagHref: "/cdn/v2/",
+              scripts: [`{${'$'}{baseSources}}`],
+              tracks: [{ src: "subs/base.vtt", label: "Base", srclang: "zh" }]
+            });
+            if (c2.detail.media.subtitles[0].url !== "https://example.org/cdn/v2/subs/base.vtt") {
+              throw new Error("Catalog.js <base href> failed: " + JSON.stringify(c2.detail.media.subtitles));
+            }
+
+            // 4. Offline error document must NEVER be recognized as film detail (#17)
+            function runCatalogOffline(headingText, docTitle, hasMainFrameError) {
+              const h1El = {
+                nodeType: 1, childNodes: [{ nodeType: 3, textContent: headingText }],
+                textContent: headingText, innerText: headingText,
+                offsetWidth: 200, offsetHeight: 40,
+                getClientRects: () => [{ width: 200, height: 40 }],
+                closest: () => null, matches: () => false, getAttribute: () => null,
+                querySelector: () => null, querySelectorAll: () => []
+              };
+              const bodyNode = {
+                nodeType: 1, childNodes: [h1El], textContent: headingText + " Retry",
+                closest: () => null, matches: () => false, getAttribute: () => null,
+                querySelector: () => null,
+                querySelectorAll(sel) { return sel === "h1" ? [h1El] : []; },
+                lastElementChild: h1El
+              };
+              const doc = {
+                defaultView: null,
+                baseURI: "https://getav.live/zh/videos/silkc-244",
+                title: docTitle,
+                body: bodyNode,
+                querySelector(sel) {
+                  if (hasMainFrameError && sel.includes("#main-frame-error")) return bodyNode;
+                  return null;
+                },
+                querySelectorAll() { return []; }
+              };
+              const fn = vm.runInNewContext(catalogCode, {
+                URL,
+                location: { href: "https://getav.live/zh/videos/silkc-244" },
+                Node: { TEXT_NODE: 3, ELEMENT_NODE: 1 }
+              });
+              return JSON.parse(fn("detail", doc, "https://getav.live/zh/videos/silkc-244", ["getav.live"]));
+            }
+            if (runCatalogOffline("You are offline", "You are offline", false).detail !== null) {
+              throw new Error("Offline page 'You are offline' was wrongly recognized as detail");
+            }
+            if (runCatalogOffline("网络连接已断开", "网页无法打开", false).detail !== null) {
+              throw new Error("Chinese offline page was wrongly recognized as detail");
+            }
+            if (runCatalogOffline("Some Error", "Error", true).detail !== null) {
+              throw new Error("#main-frame-error page was wrongly recognized as detail");
+            }
+
+            // 5. Same-site /api/subtitle-proxy structured subtitles (1 & 32 entries), priority, and sanitized subDiag
+            const proxy32 = [];
+            for (let i = 0; i < 30; i++) {
+              proxy32.push({ filePath: `/api/subtitle-proxy?lang=en&seq=${'$'}{i}&sig=tok${'$'}{i}`, language: "en", source: "auto" });
+            }
+            proxy32.push({ filePath: "/api/subtitle-proxy?lang=zh-tw&seq=30&sig=tw", language: "zh-TW", source: "refined" });
+            proxy32.push({ filePath: "/api/subtitle-proxy?lang=zh&seq=31&sig=zh", language: "zh", source: "refined" });
+            const cProxy = runCatalog({
+              pageUrl: "https://example.org/zh/videos/silkc-248",
+              baseTagHref: null,
+              scripts: [`{${'$'}{baseSources}, "subtitles": ${'$'}{JSON.stringify(proxy32)}}`],
+              tracks: []
+            });
+            const cProxySubs = cProxy.detail.media.subtitles;
+            if (cProxySubs.length !== 8) throw new Error("Expected 8 proxy subtitles from 32 entries, got " + cProxySubs.length);
+            if (cProxySubs[0].url !== "https://example.org/api/subtitle-proxy?lang=zh&seq=31&sig=zh") {
+              throw new Error("Expected refined zh proxy first, got " + JSON.stringify(cProxySubs[0]));
+            }
+            if (cProxySubs[0].label !== "AI 精校中字") throw new Error("Expected AI 精校中字 label, got " + cProxySubs[0].label);
+            if (cProxySubs[1].label !== "AI 精校繁中") throw new Error("Expected AI 精校繁中 second, got " + cProxySubs[1].label);
+
+            // Reject non-proxy extensionless and cross-origin proxy, and ensure subDiag strips query params
+            const cRejected = runCatalog({
+              pageUrl: "https://example.org/zh/videos/silkc-248",
+              baseTagHref: null,
+              scripts: [`{${'$'}{baseSources}, "subtitles": [{"filePath":"/api/other?secret=LEAK_ME"},{"filePath":"https://evil.invalid/api/subtitle-proxy?secret=LEAK_ME"}]}`],
+              tracks: []
+            });
+            if (cRejected.detail.media.subtitles.length !== 0) throw new Error("Non-proxy/cross-origin proxy must be rejected");
+            if ((cRejected.detail.media.subDiag || "").includes("LEAK_ME")) {
+              throw new Error("subDiag must not leak query parameters: " + cRejected.detail.media.subDiag);
+            }
+            console.log("JS_REGRESSION_OK");
+        """.trimIndent()
+
+        val proc = ProcessBuilder(nodeBin, "-e", script)
+            .redirectErrorStream(true)
+            .start()
+        val output = proc.inputStream.bufferedReader().readText()
+        val code = proc.waitFor()
+        assertEquals("JS execution failed:\n$output", 0, code)
+        assertTrue("Expected JS_REGRESSION_OK in:\n$output", output.contains("JS_REGRESSION_OK"))
+    }
+
+    @Test
+    fun offlineDownload_rejectsInvalidMapUriSanitizesErrorsAndVerifiesManifestAndTruncatedSegment() = runBlocking {
+        // #12: #EXT-X-MAP 无效 URI 必须失败（且 #EXT-X-KEY:METHOD=NONE 保持合法）
+        val badMapPlaylist = """
+            #EXTM3U
+            #EXT-X-KEY:METHOD=NONE
+            #EXT-X-MAP:URI="init bad.mp4"
+            #EXTINF:6,
+            a.ts
+            #EXTINF:6,
+            b.ts
+            #EXT-X-ENDLIST
+        """.trimIndent()
+        try {
+            OfflineDownloadRules.parseAndRewritePlaylist(badMapPlaylist, "https://cdn.example.org/test.m3u8")
+            fail("Expected IOException for invalid #EXT-X-MAP URI")
+        } catch (e: IOException) {
+            assertFalse(e.message.orEmpty().contains("init bad.mp4"))
+        }
+
+        val validMapAndNoneKey = """
+            #EXTM3U
+            #EXT-X-KEY:METHOD=NONE
+            #EXT-X-MAP:URI="init.mp4"
+            #EXTINF:6,
+            a.ts
+            #EXT-X-ENDLIST
+        """.trimIndent()
+        val parsedValid = OfflineDownloadRules.parseAndRewritePlaylist(validMapAndNoneKey, "https://cdn.example.org/test.m3u8")
+        assertEquals(1, parsedValid.mapAssets.size)
+        assertEquals("init-0.mp4", parsedValid.mapAssets[0].fileName)
+        assertEquals(0, parsedValid.keyAssets.size)
+
+        // #15: 错误消息与持久化 index.json 不得泄露原始 URL 签名参数
+        val markerDir = Files.createTempDirectory("getav-err-sanitize").toFile()
+        try {
+            val badMarkerPlaylist = "#EXTM3U\n#EXTINF:5,\na b.ts?sig=QA_MARKER\n#EXTINF:5,\nb.ts\n#EXT-X-ENDLIST\n"
+            val film = Film(url = "https://example.org/zh/v/san-001", title = "SAN-001")
+            val manager = OfflineDownloadManager(
+                rootDir = markerDir,
+                diskCache = null,
+                defaultUserAgentProvider = { "TestUA" },
+                cookieProvider = { null },
+                bytesFetcher = { url, _ -> FetchedOfflineBytes(badMarkerPlaylist.toByteArray(Charsets.UTF_8), url) }
+            )
+            val variant = OfflineQualityVariant("https://cdn.example.org/m.m3u8", "480p", "480p", 480, 1_100_000)
+            manager.startDownload(film, variant, FilmSource(variant.url, film.url, "UA", isHls = true), null)
+            manager.awaitJobForTest(film.libraryKey)
+            val rec = manager.recordFor(film)
+            assertEquals(OfflineDownloadStatus.FAILED, rec?.status)
+            assertFalse("errorMessage must not leak raw URI marker", rec?.errorMessage.orEmpty().contains("QA_MARKER"))
+            val indexText = File(markerDir, "index.json").readText()
+            assertFalse("index.json must not leak raw URI marker", indexText.contains("QA_MARKER"))
+        } finally {
+            markerDir.deleteRecursively()
+        }
+
+        // #13 & #14: 暂停后校验缺失/零字节 index.m3u8 拦截完成 + 截断分片自动重拉修复
+        val resumeDir = Files.createTempDirectory("getav-resume-integrity").toFile()
+        try {
+            val segABytes = "segment-a-full-28-bytes-0001".toByteArray(Charsets.UTF_8)
+            val segBBytes = "segment-b-full-28-bytes-0002".toByteArray(Charsets.UTF_8)
+            val twoSegPlaylist = "#EXTM3U\n#EXTINF:5,\na.ts\n#EXTINF:5,\nb.ts\n#EXT-X-ENDLIST\n"
+            val segACompleted = AtomicBoolean(false)
+            val blockSegB = AtomicBoolean(true)
+            val segAFetchCount = AtomicInteger(0)
+
+            val film = Film(url = "https://example.org/zh/v/res-001", title = "RES-001")
+            val manager = OfflineDownloadManager(
+                rootDir = resumeDir,
+                diskCache = null,
+                defaultUserAgentProvider = { "TestUA" },
+                cookieProvider = { null },
+                bytesFetcher = { url, _ ->
+                    when {
+                        url.endsWith("m.m3u8") -> FetchedOfflineBytes(twoSegPlaylist.toByteArray(Charsets.UTF_8), url)
+                        url.endsWith("a.ts") -> {
+                            segAFetchCount.incrementAndGet()
+                            segACompleted.set(true)
+                            FetchedOfflineBytes(segABytes, url)
+                        }
+                        url.endsWith("b.ts") -> {
+                            while (blockSegB.get()) {
+                                Thread.sleep(15L)
+                            }
+                            FetchedOfflineBytes(segBBytes, url)
+                        }
+                        else -> throw IOException("Unexpected $url")
+                    }
+                }
+            )
+            val variant = OfflineQualityVariant("https://cdn.example.org/m.m3u8", "480p", "480p", 480, 1_100_000)
+            manager.startDownload(film, variant, FilmSource(variant.url, film.url, "UA", isHls = true), null)
+            var waited = 0
+            while (!segACompleted.get() && waited < 2000) {
+                delay(15L)
+                waited += 15
+            }
+            val movieDir = File(resumeDir, OfflineDownloadRules.folderNameFor(film.libraryKey))
+            while (!File(movieDir, "seg-0.ts").isFile && waited < 2000) {
+                delay(15L)
+                waited += 15
+            }
+            manager.pause(film.libraryKey)
+            blockSegB.set(false)
+            manager.awaitJobForTest(film.libraryKey)
+
+            // 模拟外部截断 seg-0.ts 为 1 字节，且删除 index.m3u8
+            val seg0 = File(movieDir, "seg-0.ts")
+            seg0.writeBytes(byteArrayOf(0x47))
+            val m3u8 = File(movieDir, "index.m3u8")
+            val m3u8Backup = m3u8.readBytes()
+            assertTrue(m3u8.delete())
+
+            // #13: 缺失 index.m3u8 时续传必须标记 FAILED（同时已重拉修复被截断的 seg-0.ts）
+            manager.resume(film.libraryKey)
+            manager.awaitJobForTest(film.libraryKey)
+            assertEquals(OfflineDownloadStatus.FAILED, manager.recordFor(film)?.status)
+            assertNull(manager.completedRecord(film.libraryKey))
+            assertTrue("manifest_source.json should be kept on missing index.m3u8 failure", File(movieDir, "manifest_source.json").isFile)
+            assertEquals("Truncated seg-0.ts must be re-fetched", 2, segAFetchCount.get())
+            assertArrayEquals(segABytes, seg0.readBytes())
+
+            // 零字节 index.m3u8 也不能标记 COMPLETED
+            m3u8.writeBytes(ByteArray(0))
+            manager.resume(film.libraryKey)
+            manager.awaitJobForTest(film.libraryKey)
+            assertEquals(OfflineDownloadStatus.FAILED, manager.recordFor(film)?.status)
+
+            // 恢复有效 index.m3u8 后正常完成（总字节 56，无需再重拉 seg-0.ts）
+            m3u8.writeBytes(m3u8Backup)
+            manager.resume(film.libraryKey)
+            manager.awaitJobForTest(film.libraryKey)
+            val completed = manager.completedRecord(film.libraryKey)
+            assertNotNull(completed)
+            assertEquals(56L, completed?.downloadedBytes)
+            assertEquals(2, segAFetchCount.get())
+        } finally {
+            resumeDir.deleteRecursively()
+        }
+    }
+
+    @OptIn(UnstableApi::class)
+    @Test
+    fun subtitleProxyValidationPreloadedReuseAndHtmlRejectionWorkEndToEnd() = runBlocking {
+        // WebVTT 合法性校验（含 UTF-8 BOM）与错误页/JSON 拦截
+        val validVtt = "WEBVTT\n\n00:00:30.000 --> 00:00:32.000\n精校中文字幕\n".toByteArray(Charsets.UTF_8)
+        val bomVtt = byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte()) + validVtt
+        assertTrue(OfflineDownloadRules.isValidWebVtt(validVtt))
+        assertTrue(OfflineDownloadRules.isValidWebVtt(bomVtt))
+        assertFalse(OfflineDownloadRules.isValidWebVtt("<!DOCTYPE html><html>You are offline</html>".toByteArray()))
+        assertFalse(OfflineDownloadRules.isValidWebVtt("{\"error\":\"denied\"}".toByteArray()))
+        assertFalse(OfflineDownloadRules.isValidWebVtt("WEBVTTX\n".toByteArray()))
+        assertFalse(OfflineDownloadRules.isValidWebVtt(ByteArray(0)))
+
+        // 主站代理字幕路径判断：只放行同源 /api/subtitle-proxy，其余主站路径保持拦截
+        assertTrue(OfflineDownloadRules.isAllowedMainSiteSubtitleProxy("https://getav.live/api/subtitle-proxy?id=1"))
+        assertFalse(OfflineDownloadRules.isAllowedMainSiteSubtitleProxy("https://getav.live/zh/videos/silkc-248"))
+        assertFalse(OfflineDownloadRules.isAllowedMainSiteSubtitleProxy("https://cdn.example.org/api/subtitle-proxy?id=1"))
+
+        val tmpDir = Files.createTempDirectory("getav-proxy-sub-test").toFile()
+        val playlist = "#EXTM3U\n#EXTINF:6,\na.ts\n#EXT-X-ENDLIST\n".toByteArray(Charsets.UTF_8)
+        val segBytes = "video-seg-bytes".toByteArray(Charsets.UTF_8)
+        val proxySubUrl = "https://getav.live/api/subtitle-proxy?id=248&sig=abc"
+        try {
+            // 1) 在线预加载 VTT 字节直接复用：零额外字幕请求即落盘 subtitle.vtt
+            val subFetchCount = AtomicInteger(0)
+            val film1 = Film(url = "https://getav.live/zh/videos/silkc-248", title = "SILKC-248")
+            val manager1 = OfflineDownloadManager(
+                rootDir = File(tmpDir, "case1"),
+                diskCache = null,
+                defaultUserAgentProvider = { "TestUA" },
+                cookieProvider = { null },
+                bytesFetcher = { url, _ ->
+                    if (url.endsWith(".m3u8")) FetchedOfflineBytes(playlist, url) else FetchedOfflineBytes(segBytes, url)
+                },
+                subtitleFetcher = { url, _ ->
+                    subFetchCount.incrementAndGet()
+                    FetchedOfflineBytes(validVtt, url)
+                }
+            )
+            val variant = OfflineQualityVariant("https://cdn.example.org/p.m3u8", "480p", "480p", 480, 1_100_000)
+            manager1.startDownload(
+                film = film1,
+                variant = variant,
+                source = FilmSource(variant.url, film1.url, "UA", isHls = true),
+                subtitle = SubtitleTrack(url = proxySubUrl, label = "AI 精校中字", lang = "zh"),
+                preloadedSubtitleBytes = validVtt
+            )
+            manager1.awaitJobForTest(film1.libraryKey)
+            val rec1 = manager1.completedRecord(film1.libraryKey)
+            assertNotNull(rec1)
+            assertTrue("Expected hasSubtitle=true from preloaded VTT", rec1!!.hasSubtitle)
+            assertEquals("Preloaded VTT must avoid extra subtitle fetch", 0, subFetchCount.get())
+            assertArrayEquals(validVtt, manager1.localSubtitleFile(rec1)!!.readBytes())
+
+            // 2) 字幕返回 HTML 错误页时不得落盘 subtitle.vtt，且不阻断视频完成
+            val film2 = Film(url = "https://getav.live/zh/videos/silkc-249", title = "SILKC-249")
+            val manager2 = OfflineDownloadManager(
+                rootDir = File(tmpDir, "case2"),
+                diskCache = null,
+                defaultUserAgentProvider = { "TestUA" },
+                cookieProvider = { null },
+                bytesFetcher = { url, _ ->
+                    if (url.endsWith(".m3u8")) FetchedOfflineBytes(playlist, url) else FetchedOfflineBytes(segBytes, url)
+                },
+                subtitleFetcher = { url, _ ->
+                    FetchedOfflineBytes("<html><body>403 Forbidden</body></html>".toByteArray(), url)
+                }
+            )
+            manager2.startDownload(
+                film = film2,
+                variant = variant,
+                source = FilmSource(variant.url, film2.url, "UA", isHls = true),
+                subtitle = SubtitleTrack(url = proxySubUrl, label = "AI 精校中字", lang = "zh")
+            )
+            manager2.awaitJobForTest(film2.libraryKey)
+            val rec2 = manager2.completedRecord(film2.libraryKey)
+            assertNotNull(rec2)
+            assertFalse("HTML response must not set hasSubtitle=true", rec2!!.hasSubtitle)
+            assertNull(manager2.localSubtitleFile(rec2))
+
+            // 3) MultiChannelMediaLoader 在线读取合法字幕后自动缓存供离线复用
+            val server = ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))
+            val subHttpUrl = "http://127.0.0.1:${server.localPort}/api/subtitle-proxy?id=248"
+            val serverJob = launch(Dispatchers.IO) {
+                runCatching {
+                    server.accept().use { sock ->
+                        val reader = BufferedReader(InputStreamReader(sock.getInputStream()))
+                        while (true) {
+                            val line = reader.readLine() ?: break
+                            if (line.isEmpty()) break
+                        }
+                        val out = sock.getOutputStream()
+                        val hdr = "HTTP/1.1 200 OK\r\nContent-Type: text/vtt\r\nContent-Length: ${validVtt.size}\r\nConnection: close\r\n\r\n"
+                        out.write(hdr.toByteArray(Charsets.US_ASCII))
+                        out.write(validVtt)
+                        out.flush()
+                    }
+                }
+            }
+            val loader = MultiChannelMediaLoader(
+                filmSource = FilmSource(
+                    url = "http://127.0.0.1:${server.localPort}/index.m3u8",
+                    page = "https://getav.live/zh/videos/silkc-248",
+                    userAgent = "TestUA",
+                    isHls = true,
+                    subtitles = listOf(SubtitleTrack(url = subHttpUrl, label = "AI 精校中字", lang = "zh"))
+                ),
+                syntheticMasterUrl = "https://getav-master.invalid/master.m3u8",
+                enablePrefetch = false,
+                diskCache = null,
+                cookieProvider = { null }
+            )
+            try {
+                val ds = loader.createTestDataSource()
+                ds.openUrlForTest(subHttpUrl)
+                val buf = ByteArray(256)
+                while (ds.read(buf, 0, buf.size) != C.RESULT_END_OF_INPUT) {}
+                ds.close()
+                assertArrayEquals(validVtt, loader.cachedSubtitleBytes(subHttpUrl))
+            } finally {
+                loader.release()
+                runCatching { server.close() }
+                serverJob.cancel()
+            }
+        } finally {
+            tmpDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun offlineDownload_autoPausesWhenFreeStorageBelow1GbAndResumesAfterSpaceFreed() = runBlocking {
+        val tmpDir = Files.createTempDirectory("getav-low-storage-test").toFile()
+        val playlist = "#EXTM3U\n#EXTINF:5,\na.ts\n#EXTINF:5,\nb.ts\n#EXT-X-ENDLIST\n".toByteArray(Charsets.UTF_8)
+        val segABytes = "seg-a-bytes".toByteArray(Charsets.UTF_8)
+        val segBBytes = "seg-b-bytes".toByteArray(Charsets.UTF_8)
+        val simulatedFreeBytes = AtomicLong(2L * 1024L * 1024L * 1024L)
+        val dropSpaceOnce = AtomicBoolean(true)
+        val segAFetches = AtomicInteger(0)
+
+        val manager = OfflineDownloadManager(
+            rootDir = tmpDir,
+            diskCache = null,
+            defaultUserAgentProvider = { "TestUA" },
+            cookieProvider = { null },
+            bytesFetcher = { url, _ ->
+                when {
+                    url.endsWith(".m3u8") -> FetchedOfflineBytes(playlist, url)
+                    url.endsWith("a.ts") -> {
+                        segAFetches.incrementAndGet()
+                        FetchedOfflineBytes(segABytes, url)
+                    }
+                    url.endsWith("b.ts") -> {
+                        // 首次下载第 2 片时模拟设备剩余空间跌破 1 GB
+                        if (dropSpaceOnce.compareAndSet(true, false)) {
+                            simulatedFreeBytes.set(500L * 1024L * 1024L)
+                        }
+                        FetchedOfflineBytes(segBBytes, url)
+                    }
+                    else -> throw IOException("Unexpected $url")
+                }
+            },
+            usableSpaceProvider = { simulatedFreeBytes.get() }
+        )
+        try {
+            assertTrue(manager.hasEnoughFreeStorage())
+            val film = Film(url = "https://getav.live/zh/videos/low-001", title = "LOW-001")
+            val variant = OfflineQualityVariant("https://cdn.example.org/p.m3u8", "480p", "480p", 480, 1_100_000)
+            manager.startDownload(
+                film = film,
+                variant = variant,
+                source = FilmSource(variant.url, film.url, "UA", isHls = true),
+                subtitle = null
+            )
+            manager.awaitJobForTest(film.libraryKey)
+
+            val paused = manager.recordFor(film)
+            assertNotNull(paused)
+            assertEquals(OfflineDownloadStatus.PAUSED, paused?.status)
+            assertEquals(OfflineDownloadManager.LOW_STORAGE_MESSAGE, paused?.errorMessage)
+            assertFalse(manager.hasEnoughFreeStorage())
+            val movieDir = File(tmpDir, OfflineDownloadRules.folderNameFor(film.libraryKey))
+            assertTrue(File(movieDir, "manifest_source.json").isFile)
+            assertFalse("seg-1.ts must not be written when free space < 1 GB", File(movieDir, "seg-1.ts").exists())
+
+            // 释放空间后继续下载：自动清除提示、复用已下分片并顺利完成
+            simulatedFreeBytes.set(2L * 1024L * 1024L * 1024L)
+            assertTrue(manager.hasEnoughFreeStorage())
+            manager.resume(film.libraryKey)
+            manager.awaitJobForTest(film.libraryKey)
+
+            val done = manager.completedRecord(film.libraryKey)
+            assertNotNull(done)
+            assertEquals(OfflineDownloadStatus.COMPLETED, done?.status)
+            assertNull(done?.errorMessage)
+            assertEquals(2, done?.completedSegments)
+        } finally {
+            tmpDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun offlineDownload_resumeValidatesExistingSubtitleFileAndSyncsHasSubtitleFlag() = runBlocking {
+        val validVtt = "WEBVTT\n\n00:00:01.000 --> 00:00:03.000\n你好\n".toByteArray(Charsets.UTF_8)
+        val playlist = "#EXTM3U\n#EXTINF:5,\na.ts\n#EXTINF:5,\nb.ts\n#EXT-X-ENDLIST\n".toByteArray(Charsets.UTF_8)
+        val segABytes = "seg-a-ok".toByteArray(Charsets.UTF_8)
+        val segBBytes = "seg-b-ok".toByteArray(Charsets.UTF_8)
+        val subUrl = "https://getav.live/api/subtitle-proxy?id=resume-sub"
+
+        suspend fun runCase(
+            caseName: String,
+            mutatePausedSubtitle: (File) -> Unit,
+            failSubtitleOnResume: Boolean
+        ): Pair<OfflineMovieRecord, Int> {
+            val dir = Files.createTempDirectory("getav-sub-resume-$caseName").toFile()
+            val subFetches = AtomicInteger(0)
+            val segADone = AtomicBoolean(false)
+            val blockSegB = AtomicBoolean(true)
+            val failSub = AtomicBoolean(false)
+            try {
+                val manager = OfflineDownloadManager(
+                    rootDir = dir,
+                    diskCache = null,
+                    defaultUserAgentProvider = { "TestUA" },
+                    cookieProvider = { null },
+                    bytesFetcher = { url, _ ->
+                        when {
+                            url.endsWith(".m3u8") -> FetchedOfflineBytes(playlist, url)
+                            url.endsWith("a.ts") -> {
+                                segADone.set(true)
+                                FetchedOfflineBytes(segABytes, url)
+                            }
+                            url.endsWith("b.ts") -> {
+                                while (blockSegB.get()) Thread.sleep(10L)
+                                FetchedOfflineBytes(segBBytes, url)
+                            }
+                            else -> throw IOException("Unexpected $url")
+                        }
+                    },
+                    subtitleFetcher = { url, _ ->
+                        subFetches.incrementAndGet()
+                        if (failSub.get()) throw IOException("Simulated subtitle fetch failure")
+                        FetchedOfflineBytes(validVtt, url)
+                    }
+                )
+                val film = Film(url = "https://getav.live/zh/videos/$caseName", title = caseName)
+                val variant = OfflineQualityVariant("https://cdn.example.org/p.m3u8", "480p", "480p", 480, 1_100_000)
+                manager.startDownload(
+                    film = film,
+                    variant = variant,
+                    source = FilmSource(variant.url, film.url, "UA", isHls = true),
+                    subtitle = SubtitleTrack(url = subUrl, label = "AI 精校中字", lang = "zh")
+                )
+                val movieDir = File(dir, OfflineDownloadRules.folderNameFor(film.libraryKey))
+                val vttFile = File(movieDir, "subtitle.vtt")
+                var waited = 0
+                while ((!segADone.get() || !vttFile.isFile || !File(movieDir, "seg-0.ts").isFile) && waited < 2000) {
+                    delay(15L)
+                    waited += 15
+                }
+                manager.pause(film.libraryKey)
+                blockSegB.set(false)
+                manager.awaitJobForTest(film.libraryKey)
+                assertEquals(1, subFetches.get())
+
+                mutatePausedSubtitle(vttFile)
+                failSub.set(failSubtitleOnResume)
+                manager.resume(film.libraryKey)
+                manager.awaitJobForTest(film.libraryKey)
+                val completed = manager.completedRecord(film.libraryKey)
+                assertNotNull("case=$caseName must still complete video", completed)
+                if (completed!!.hasSubtitle) {
+                    assertArrayEquals("case=$caseName valid VTT expected", validVtt, vttFile.readBytes())
+                } else {
+                    assertFalse("case=$caseName invalid/missing subtitle must not leave file", vttFile.exists())
+                }
+                return completed to subFetches.get()
+            } finally {
+                dir.deleteRecursively()
+            }
+        }
+
+        // 1. 正常 VTT：复用不重拉
+        val (recValid, fetchesValid) = runCase("valid", {}, false)
+        assertTrue(recValid.hasSubtitle)
+        assertEquals(1, fetchesValid)
+
+        // 2. 空文件：重新拉取并恢复 VTT
+        val (recEmpty, fetchesEmpty) = runCase("empty", { it.writeBytes(ByteArray(0)) }, false)
+        assertTrue(recEmpty.hasSubtitle)
+        assertEquals(2, fetchesEmpty)
+
+        // 3. 损坏的非空 HTML：头部校验不通过，重新拉取并恢复有效 VTT
+        val (recHtml, fetchesHtml) = runCase("html", { it.writeBytes("<html>403 err</html>".toByteArray()) }, false)
+        assertTrue(recHtml.hasSubtitle)
+        assertEquals(2, fetchesHtml)
+
+        // 4. 缺失字幕且续传拉取失败：视频 2/2 照常完成，hasSubtitle 准确清回 false
+        val (recMissingFail, fetchesMissingFail) = runCase("missing-fail", { assertTrue(it.delete()) }, true)
+        assertFalse(recMissingFail.hasSubtitle)
+        assertEquals(2, fetchesMissingFail)
     }
 }

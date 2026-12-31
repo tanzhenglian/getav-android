@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyGridState
@@ -103,6 +104,7 @@ import java.util.Locale
 @Composable
 fun DiscoverScreen(
     catalog: CatalogSession,
+    listState: LazyListState = rememberLazyListState(),
     onOpenCollection: (CatalogLink) -> Unit,
     onOpenDirectory: (CatalogLink, CatalogPage) -> Unit,
     onOpenVerification: () -> Unit
@@ -142,6 +144,7 @@ fun DiscoverScreen(
         }
     ) { innerPadding ->
         LazyColumn(
+            state = listState,
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding),
@@ -436,6 +439,10 @@ private fun iconForNavigationGroup(group: NavigationGroup): ImageVector {
 fun RemoteListingScreen(
     link: CatalogLink,
     library: FilmLibrary,
+    initialAppliedFilter: FilmListingFilterState? = null,
+    initialAppliedPage: Int? = null,
+    onAppliedFilterChanged: ((FilmListingFilterState?) -> Unit)? = null,
+    onAppliedPageChanged: ((Int?) -> Unit)? = null,
     activePreviewId: String?,
     onTogglePreview: (String?) -> Unit,
     onBack: () -> Unit,
@@ -443,9 +450,26 @@ fun RemoteListingScreen(
 ) {
     val context = LocalContext.current
     val searchScript by library.searchScript.collectAsState()
-    val resolvedUrls = remember(link.url, searchScript) {
+    val capturedInitialFilter = remember { initialAppliedFilter }
+    val capturedInitialPage = remember { initialAppliedPage }
+    val resolvedUrls = remember(link.url, searchScript, capturedInitialFilter, capturedInitialPage) {
         val activeUrl = Site.rewritingToActiveHost(link.url)
-        SearchScriptHelper.collectionUrls(searchScript, activeUrl)
+        val ctx = ListingFilterContext.resolve(activeUrl)
+        val filteredUrl = if (capturedInitialFilter != null && ctx != null) {
+            capturedInitialFilter.applying(activeUrl, ctx)
+        } else {
+            activeUrl
+        }
+        val pagedUrl = if (capturedInitialPage != null && capturedInitialPage > 1) {
+            CatalogSession.withPageNumber(filteredUrl, capturedInitialPage) ?: filteredUrl
+        } else {
+            filteredUrl
+        }
+        if (pagedUrl != activeUrl) {
+            pagedUrl to null
+        } else {
+            SearchScriptHelper.collectionUrls(searchScript, activeUrl)
+        }
     }
     val catalog = remember(resolvedUrls) {
         CatalogSession(
@@ -501,8 +525,15 @@ fun RemoteListingScreen(
                     ListingOptionsButton(
                         controls = controls,
                         currentPage = visiblePage,
-                        onSort = { catalog.sort(it) },
-                        onJump = { catalog.jump(it) },
+                        onSort = { option ->
+                            catalog.sort(option)
+                            onAppliedPageChanged?.invoke(null)
+                        },
+                        onJump = { pageNumber ->
+                            if (catalog.jump(pageNumber)) {
+                                onAppliedPageChanged?.invoke(pageNumber.takeIf { it > 1 })
+                            }
+                        },
                         showSorts = !hasFilterBar
                     )
                 }
@@ -518,6 +549,12 @@ fun RemoteListingScreen(
                 catalog = catalog,
                 library = library,
                 gridState = gridState,
+                onAppliedFilterChanged = { nextFilter ->
+                    val activeBase = Site.rewritingToActiveHost(link.url)
+                    val ctx = ListingFilterContext.resolve(activeBase)
+                    val isDefault = ctx == null || nextFilter.applying(activeBase, ctx) == activeBase
+                    onAppliedFilterChanged?.invoke(if (isDefault) null else nextFilter)
+                },
                 activePreviewId = activePreviewId,
                 onTogglePreview = onTogglePreview,
                 onOpenDetail = onOpenDetail
@@ -531,6 +568,7 @@ fun ListingResultsBody(
     catalog: CatalogSession,
     library: FilmLibrary,
     gridState: LazyGridState = rememberLazyGridState(),
+    onAppliedFilterChanged: ((FilmListingFilterState) -> Unit)? = null,
     activePreviewId: String?,
     onTogglePreview: (String?) -> Unit,
     onOpenDetail: (Film) -> Unit
@@ -569,6 +607,7 @@ fun ListingResultsBody(
     fun applyFilterState(next: FilmListingFilterState) {
         val ctx = filterContext ?: return
         filterState = next
+        onAppliedFilterChanged?.invoke(next)
         val targetUrl = next.applying(currentListingUrl, ctx)
         coroutineScope.launch { gridState.scrollToItem(0) }
         catalog.applyListingUrl(targetUrl)
