@@ -17,8 +17,11 @@ class FilmListingFiltersTest {
         assertEquals(ListingFilterContext.SUBTITLE, ListingFilterContext.resolve("https://getav.live/zh/subtitle?type=refined"))
         assertEquals(ListingFilterContext.FOUR_K, ListingFilterContext.resolve("https://getav.live/zh/4k"))
         assertEquals(ListingFilterContext.SEARCH, ListingFilterContext.resolve("https://getav.live/zh/search?q=SSIS"))
-        assertEquals(ListingFilterContext.GENERAL, ListingFilterContext.resolve("https://getav.live/zh/stars/abc123"))
+        assertEquals(ListingFilterContext.ACTOR, ListingFilterContext.resolve("https://getav.live/zh/stars/abc123"))
+        assertEquals(ListingFilterContext.ACTOR, ListingFilterContext.resolve("https://getav.live/stars/440"))
         assertEquals(ListingFilterContext.GENERAL, ListingFilterContext.resolve("https://getav.live/zh/genres/12"))
+        assertEquals(ListingFilterContext.GENERAL, ListingFilterContext.resolve("https://getav.live/zh/studios/1"))
+        assertEquals(ListingFilterContext.GENERAL, ListingFilterContext.resolve("https://getav.live/zh/series/1"))
 
         assertNull(ListingFilterContext.resolve("https://getav.live/zh"))
         assertNull(ListingFilterContext.resolve("https://getav.live/zh/stars"))
@@ -120,6 +123,51 @@ class FilmListingFiltersTest {
         val reset = state.resetFilters()
         assertEquals("rating", reset.sort)
         assertEquals(0, reset.activeFilterCount(context))
+    }
+
+    @Test
+    fun actorFilmographyDefaultsToDateUsesSortByAndClearsConflicts() {
+        val baseUrl = "https://getav.live/zh/stars/440"
+        val context = ListingFilterContext.resolve(baseUrl)
+        assertEquals(ListingFilterContext.ACTOR, context)
+        context!!
+
+        // 无参数默认高亮发行日期（date）
+        val initial = FilmListingFilterState.parse(baseUrl, context)
+        assertEquals("date", initial.sort)
+        assertEquals("发行日期", context.sortOptions.first { it.value == initial.sort }.title)
+
+        // 切到最新与切回发行日期分别生成唯一 sortBy=latest / sortBy=date
+        val latestUrl = initial.copy(sort = "latest").applying(baseUrl, context)
+        assertEquals("https://getav.live/zh/stars/440?sortBy=latest", latestUrl)
+        val dateUrl = initial.copy(sort = "date").applying(latestUrl, context)
+        assertEquals("https://getav.live/zh/stars/440?sortBy=date", dateUrl)
+
+        // 解析兼容 sortBy 优先、缺失回退 sort，且冲突时以非空 sortBy 为准
+        assertEquals("date", FilmListingFilterState.parse("$baseUrl?sortBy=date&page=1", context).sort)
+        assertEquals("latest", FilmListingFilterState.parse("$baseUrl?sortBy=latest&page=1", context).sort)
+        assertEquals("date", FilmListingFilterState.parse("$baseUrl?sort=date", context).sort)
+        assertEquals("latest", FilmListingFilterState.parse("$baseUrl?sort=latest", context).sort)
+        assertEquals("latest", FilmListingFilterState.parse("$baseUrl?sortBy=latest&sort=date", context).sort)
+        assertEquals("date", FilmListingFilterState.parse("$baseUrl?sortBy=&sort=date", context).sort)
+
+        // 第 3 页带 solo=1 且存在旧 sortBy + sort 冲突时切换排序：回第 1 页、清除冲突键、保留 solo=1
+        val conflictedUrl = "$baseUrl?sortBy=latest&sort=releaseDate&page=3&solo=1"
+        val parsedConflict = FilmListingFilterState.parse(conflictedUrl, context)
+        assertEquals("latest", parsedConflict.sort)
+        assertTrue(parsedConflict.soloOnly)
+        val switched = parsedConflict.copy(sort = "date").applying(conflictedUrl, context)
+        assertEquals("https://getav.live/zh/stars/440?sortBy=date&solo=1", switched)
+        assertFalse(switched.contains("sort="))
+        assertFalse(switched.contains("page="))
+
+        // 其他 GENERAL 页面（片商/分类）仍保持原有 sort=releaseDate 与默认 latest 不受影响
+        val studioUrl = "https://getav.live/zh/studios/1"
+        val studioCtx = ListingFilterContext.resolve(studioUrl)!!
+        assertEquals(ListingFilterContext.GENERAL, studioCtx)
+        val studioState = FilmListingFilterState.parse(studioUrl, studioCtx)
+        assertEquals("latest", studioState.sort)
+        assertEquals("https://getav.live/zh/studios/1?sort=releaseDate", studioState.copy(sort = "releaseDate").applying(studioUrl, studioCtx))
     }
 
     @Test
