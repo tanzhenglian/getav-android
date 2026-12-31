@@ -42,8 +42,22 @@ internal class VideoDiskCache internal constructor(
         }
         val bytes = runCatching { file.readBytes() }.getOrNull() ?: return null
         if (bytes.isEmpty()) return null
-        touchThrottled(file)
+        // Manifest 按写入时间严格 6 小时过期，不刷新 lastModified，避免签名过期的播放列表永不失效
         return bytes
+    }
+
+    fun invalidateManifest(url: String) {
+        val key = cacheKey(url)
+        val file = manifestFile(key)
+        lastTouchMs.remove(file.name)
+        runCatching { file.delete() }
+    }
+
+    fun hasSegment(url: String): Boolean {
+        val file = segmentFile(cacheKey(url))
+        if (!file.isFile) return false
+        val size = file.length()
+        return size in 1L..MAX_SINGLE_SEGMENT_BYTES
     }
 
     fun writeManifestAsync(url: String, bytes: ByteArray) {

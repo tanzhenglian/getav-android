@@ -171,7 +171,7 @@ fun FilmDetailScreen(
             sessionDownloadVariants
         } else {
             val ssr = metadata?.media
-            if (ssr != null) {
+            if (ssr != null && (ssr.isHls || !ssr.masterPlaylist.isNullOrBlank())) {
                 OfflineDownloadRules.parseSelectableVariants(
                     masterPlaylist = ssr.masterPlaylist,
                     fallbackUrl = ssr.url,
@@ -247,6 +247,8 @@ fun FilmDetailScreen(
             )
             if (useUnifiedSsrFastPath) {
                 detailCatalog.activate()
+            } else {
+                detailCatalog.abortForExternalError("离线播放中，联网后下拉可刷新影片资料")
             }
         } else if (useUnifiedSsrFastPath) {
             // 同源抓取可用时只发 1 次 SSR 请求，同时拿回详情元数据与多清晰度片源，免除新建隐藏 WebView
@@ -443,6 +445,11 @@ fun FilmDetailScreen(
                             },
                             onDeleteOffline = {
                                 showOfflineActions = false
+                                val wasPlayingOffline = playingOffline
+                                if (wasPlayingOffline) {
+                                    playingOffline = false
+                                    playback.exitOfflineAndReloadOnline()
+                                }
                                 offlineRecord?.let { offlineDownloads.delete(it.id) }
                             },
                             onToggleItemFavorite = { library.toggleFavorite(it) },
@@ -531,6 +538,11 @@ fun FilmDetailScreen(
                             },
                             onDeleteOffline = {
                                 showOfflineActions = false
+                                val wasPlayingOffline = playingOffline
+                                if (wasPlayingOffline) {
+                                    playingOffline = false
+                                    playback.exitOfflineAndReloadOnline()
+                                }
                                 offlineRecord?.let { offlineDownloads.delete(it.id) }
                             },
                             onToggleItemFavorite = { library.toggleFavorite(it) },
@@ -566,7 +578,17 @@ fun FilmDetailScreen(
         if (showingDetailSite) {
             CenteredVerificationOverlay(
                 catalog = detailCatalog,
-                onDismiss = { showingDetailSite = false }
+                onDismiss = {
+                    showingDetailSite = false
+                    if (useUnifiedSsrFastPath && !playbackStarted && detailCatalog.state.value == CatalogState.Website) {
+                        playbackStarted = true
+                        playback.start(
+                            atSeconds = library.resumeTime(latestFilm),
+                            rate = latestRate,
+                            volume = 1.0
+                        )
+                    }
+                }
             )
         } else if (confirmingSite) {
             FilmAccessConfirmationOverlay(

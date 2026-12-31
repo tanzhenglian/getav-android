@@ -385,6 +385,7 @@ class MediaPlaybackSession(
     private var source: FilmSource? = null
     private var activeMediaLoader: MultiChannelMediaLoader? = null
     private var offlineRecordContext: Pair<OfflineMovieRecord, File>? = null
+    private var forceBypassManifestCache = false
     private var lastVideoGroups: List<Tracks.Group> = emptyList()
     @Volatile
     private var sniffedHls: SniffedHlsRequest? = null
@@ -646,7 +647,7 @@ class MediaPlaybackSession(
             userAgent = resolveDefaultUserAgent(),
             referrerPolicy = "strict-origin-when-cross-origin",
             cors = true,
-            isHls = media.isHls || validMaster != null,
+            isHls = media.isHls || validMaster != null || isHlsPlaylistUrl(validUrl),
             masterPlaylist = validMaster,
             subtitles = media.subtitles.map { SubtitleTrack(url = it.url, label = it.label, lang = it.lang) }
         )
@@ -1000,7 +1001,7 @@ class MediaPlaybackSession(
             result.masterPlaylist.trimStart().startsWith("#EXTM3U")
         val isHls = hasSyntheticMaster ||
             result.playlists?.contains(url) == true ||
-            runCatching { URI(url).path?.endsWith(".m3u8", ignoreCase = true) == true }.getOrDefault(false)
+            isHlsPlaylistUrl(url)
         return FilmSource(
             url = url,
             page = page,
@@ -1018,11 +1019,15 @@ class MediaPlaybackSession(
         offlineRecordContext = null
         _offlineBadgeLabel.value = null
         source = filmSource
-        _downloadableVariants.value = OfflineDownloadRules.parseSelectableVariants(
-            masterPlaylist = filmSource.masterPlaylist,
-            fallbackUrl = filmSource.url,
-            baseUrl = filmSource.page
-        )
+        _downloadableVariants.value = if (filmSource.isHls) {
+            OfflineDownloadRules.parseSelectableVariants(
+                masterPlaylist = filmSource.masterPlaylist,
+                fallbackUrl = filmSource.url,
+                baseUrl = filmSource.page
+            )
+        } else {
+            emptyList()
+        }
         // 切入原生 ExoPlayer 后立即卸载隐藏 WebView 到 about:blank，彻底终止网页端播放器与广告抢带宽
         unloadToBlank()
 
@@ -1034,13 +1039,16 @@ class MediaPlaybackSession(
             C.TIME_UNSET
         }
         val initialResumeSec = if (startPositionMs != C.TIME_UNSET) startPositionMs / 1000.0 else 0.0
+        val bypassManifest = forceBypassManifestCache || renewals > 0
+        forceBypassManifestCache = false
         activeMediaLoader?.release()
         val dataSourceFactory = MultiChannelMediaLoader(
             filmSource = filmSource,
             syntheticMasterUrl = SYNTHETIC_MASTER_URL,
             initialResumeSeconds = initialResumeSec,
             enablePrefetch = excerptLengthSec == null,
-            diskCache = if (excerptLengthSec == null) VideoDiskCache.getInstance(appContext) else null
+            diskCache = if (excerptLengthSec == null) VideoDiskCache.getInstance(appContext) else null,
+            bypassManifestDiskCache = bypassManifest
         )
         activeMediaLoader = dataSourceFactory
         dataSourceFactory.warmupPrimaryManifest()
@@ -1124,7 +1132,7 @@ class MediaPlaybackSession(
         }
         if (offlineRecordContext != null) {
             lastFailure = error.errorCodeName
-            showError("离线影片读取失败，请尝试删除后重新缓存。")
+            showError("离线影片读取失败，请尝试删除后重新缓存。", preserveOffline = true)
             return
         }
         val httpError = MediaPlaybackDecisions.findHttpError(error)
@@ -1147,6 +1155,7 @@ class MediaPlaybackSession(
             }
             PlayerHttpRecovery.AuthDenied -> {
                 _needsSiteConfirmation.value = true
+                source?.url?.let { VideoDiskCache.getInstance(appContext).invalidateManifest(it) }
                 if (refreshedAfterDenial) {
                     showError("站点刷新后仍拒绝媒体请求。可前往影片页确认访问权限，或切换网页播放器。")
                 } else {
@@ -1308,6 +1317,16 @@ class MediaPlaybackSession(
         player.volume = min(1.0, max(0.0, value)).toFloat()
     }
 
+    fun exitOfflineAndReloadOnline() {
+        val currentSec = player.currentPosition / 1000.0
+        if (currentSec.isFinite() && currentSec > 0.0) {
+            resumeTime = currentSec
+        }
+        offlineRecordContext = null
+        _offlineBadgeLabel.value = null
+        reloadFilm()
+    }
+
     fun reloadFilm() {
         if (!active) {
             active = true
@@ -1327,6 +1346,8 @@ class MediaPlaybackSession(
         }
         offlineRecordContext = null
         _offlineBadgeLabel.value = null
+        forceBypassManifestCache = true
+        source?.url?.let { VideoDiskCache.getInstance(appContext).invalidateManifest(it) }
         reloadSource()
     }
 
@@ -1370,11 +1391,20 @@ class MediaPlaybackSession(
         player.clearMediaItems()
     }
 
-    private fun showError(message: String, isRateLimited: Boolean = false) {
+    private fun showError(
+        message: String,
+        isRateLimited: Boolean = false,
+        preserveOffline: Boolean = false
+    ) {
         val position = if (_hasPlayed.value) "上次进度 ${PlayerPreferences.clock(resumeTime)}。" else ""
         val detail = lastFailure?.let { "（$it）" }.orEmpty()
-        resetResolutionState()
+        resetResolutionState(preserveOffline = preserveOffline)
         _mode.value = PlaybackMode.Error(position + message + detail, isRateLimited = isRateLimited)
+    }
+
+    private fun isHlsPlaylistUrl(url: String): Boolean {
+        val path = runCatching { URI(url).path?.lowercase(Locale.ROOT) }.getOrNull().orEmpty()
+        return path.endsWith(".m3u8") || path.endsWith("/index.txt")
     }
 
     fun stop() {

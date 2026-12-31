@@ -669,28 +669,32 @@
       let depth = 0;
       let inString = false;
       let escaped = false;
+      let jsonEscaped = false;
       for (let i = openBracketIndex; i < text.length; i++) {
         const ch = text[i];
         if (rscEscaped) {
           if (inString) {
-            if (text.startsWith('\\\\\\"', i)) {
-              i += 2;
-              continue;
-            }
             if (text.startsWith("\\\\", i)) {
+              jsonEscaped = !jsonEscaped;
               i += 1;
               continue;
             }
             if (text.startsWith('\\"', i)) {
-              inString = false;
+              if (jsonEscaped) {
+                jsonEscaped = false;
+              } else {
+                inString = false;
+              }
               i += 1;
               continue;
             }
             if (ch === '"') return null;
+            jsonEscaped = false;
             continue;
           }
           if (text.startsWith('\\"', i)) {
             inString = true;
+            jsonEscaped = false;
             i += 1;
             continue;
           }
@@ -726,14 +730,16 @@
     }
 
     function parseScriptJsonArray(key) {
-      const escapedNeedle = `\\"${key}\\":`;
-      const rawNeedle = `"${key}":`;
+      const escapedNeedle = `\\"${key}\\":[`;
+      const rawNeedle = `"${key}":[`;
       for (const s of d.querySelectorAll("script")) {
         const content = s.textContent || "";
         if (!content.includes(key)) continue;
-        const escapedIdx = content.indexOf(escapedNeedle + "[");
-        if (escapedIdx >= 0) {
-          const start = content.indexOf("[", escapedIdx);
+        let searchFrom = 0;
+        while (searchFrom < content.length) {
+          const escapedIdx = content.indexOf(escapedNeedle, searchFrom);
+          if (escapedIdx < 0) break;
+          const start = escapedIdx + escapedNeedle.length - 1;
           const slice = extractJsonArrayAt(content, start, true);
           if (slice) {
             try {
@@ -742,10 +748,13 @@
               if (Array.isArray(parsed) && parsed.length) return parsed;
             } catch {}
           }
+          searchFrom = start + 1;
         }
-        const rawIdx = content.indexOf(rawNeedle + "[");
-        if (rawIdx >= 0) {
-          const start = content.indexOf("[", rawIdx);
+        searchFrom = 0;
+        while (searchFrom < content.length) {
+          const rawIdx = content.indexOf(rawNeedle, searchFrom);
+          if (rawIdx < 0) break;
+          const start = rawIdx + rawNeedle.length - 1;
           const slice = extractJsonArrayAt(content, start, false);
           if (slice) {
             try {
@@ -753,6 +762,7 @@
               if (Array.isArray(parsed) && parsed.length) return parsed;
             } catch {}
           }
+          searchFrom = start + 1;
         }
       }
       return [];
@@ -885,7 +895,7 @@
         return 10;
       };
       const subtitles = [...subByUrl.values()].sort((a, b) => subPriority(b) - subPriority(a)).slice(0, 8);
-      const isHls = !!masterPlaylist || /\.m3u8(?:\?|$)/i.test(highest.url);
+      const isHls = !!masterPlaylist || /(?:\.m3u8|\/index\.txt)(?:\?|$)/i.test(highest.url);
       return {url: highest.url, masterPlaylist, isHls, subtitles};
     }
 

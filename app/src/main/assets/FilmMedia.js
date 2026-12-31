@@ -134,28 +134,32 @@
     let depth = 0;
     let inString = false;
     let escaped = false;
+    let jsonEscaped = false;
     for (let i = openBracketIndex; i < text.length; i++) {
       const ch = text[i];
       if (rscEscaped) {
         if (inString) {
-          if (text.startsWith('\\\\\\"', i)) {
-            i += 2;
-            continue;
-          }
           if (text.startsWith("\\\\", i)) {
+            jsonEscaped = !jsonEscaped;
             i += 1;
             continue;
           }
           if (text.startsWith('\\"', i)) {
-            inString = false;
+            if (jsonEscaped) {
+              jsonEscaped = false;
+            } else {
+              inString = false;
+            }
             i += 1;
             continue;
           }
           if (ch === '"') return null;
+          jsonEscaped = false;
           continue;
         }
         if (text.startsWith('\\"', i)) {
           inString = true;
+          jsonEscaped = false;
           i += 1;
           continue;
         }
@@ -191,12 +195,16 @@
   }
 
   function parseVideoSourcesFromScripts() {
+    const escapedNeedle = '\\"videoSources\\":[';
+    const rawNeedle = '"videoSources":[';
     for (const s of document.querySelectorAll("script")) {
       const content = s.textContent || "";
       if (!content.includes("videoSources")) continue;
-      const escapedIdx = content.indexOf('\\"videoSources\\":[');
-      if (escapedIdx >= 0) {
-        const start = content.indexOf("[", escapedIdx);
+      let searchFrom = 0;
+      while (searchFrom < content.length) {
+        const escapedIdx = content.indexOf(escapedNeedle, searchFrom);
+        if (escapedIdx < 0) break;
+        const start = escapedIdx + escapedNeedle.length - 1;
         const slice = extractJsonArrayAt(content, start, true);
         if (slice) {
           try {
@@ -205,10 +213,13 @@
             if (Array.isArray(parsed) && parsed.length) return parsed;
           } catch {}
         }
+        searchFrom = start + 1;
       }
-      const rawIdx = content.indexOf('"videoSources":[');
-      if (rawIdx >= 0) {
-        const start = content.indexOf("[", rawIdx);
+      searchFrom = 0;
+      while (searchFrom < content.length) {
+        const rawIdx = content.indexOf(rawNeedle, searchFrom);
+        if (rawIdx < 0) break;
+        const start = rawIdx + rawNeedle.length - 1;
         const slice = extractJsonArrayAt(content, start, false);
         if (slice) {
           try {
@@ -216,6 +227,7 @@
             if (Array.isArray(parsed) && parsed.length) return parsed;
           } catch {}
         }
+        searchFrom = start + 1;
       }
     }
     return [];

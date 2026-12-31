@@ -86,6 +86,7 @@ import io.github.tanzhenglian.getav.android.data.DomainProbeStatus
 import io.github.tanzhenglian.getav.android.data.DomainRemoveResult
 import io.github.tanzhenglian.getav.android.data.DomainSelectionMode
 import io.github.tanzhenglian.getav.android.data.FilmLibrary
+import io.github.tanzhenglian.getav.android.data.HistorySsrMediaResult
 import io.github.tanzhenglian.getav.android.data.OfflineDownloadManager
 import io.github.tanzhenglian.getav.android.data.OfflineDownloadRules
 import io.github.tanzhenglian.getav.android.data.OfflineDownloadStatus
@@ -247,27 +248,38 @@ fun MineScreen(
         resolvingHistoryFilmKey = film.libraryKey
         coroutineScope.launch {
             try {
-                val result = offlineDownloads.fetchSsrMediaForHistory(film.url)
-                if (result == null) {
-                    historyDownloadNotice = "暂未直接读取到该片源，请先点进影片详情页播放后再点「离线缓存」。"
-                    return@launch
+                when (val result = offlineDownloads.fetchSsrMediaForHistory(film.url)) {
+                    is HistorySsrMediaResult.IpBanned -> {
+                        historyDownloadNotice = result.message
+                        return@launch
+                    }
+                    HistorySsrMediaResult.Unavailable -> {
+                        historyDownloadNotice = "暂未直接读取到该片源，请先点进影片详情页播放后再点「离线缓存」。"
+                        return@launch
+                    }
+                    is HistorySsrMediaResult.Success -> {
+                        val media = result.media
+                        if (!media.isHls && media.masterPlaylist.isNullOrBlank()) {
+                            historyDownloadNotice = "当前片源非 HLS 流，暂不支持离线缓存。"
+                            return@launch
+                        }
+                        val variants = OfflineDownloadRules.parseSelectableVariants(
+                            masterPlaylist = media.masterPlaylist,
+                            fallbackUrl = media.url,
+                            baseUrl = result.pageUrl
+                        )
+                        if (variants.isEmpty()) {
+                            historyDownloadNotice = "未找到可下载的清晰度档位，请点进影片详情页尝试缓存。"
+                            return@launch
+                        }
+                        pendingHistoryDownload = PendingHistoryOfflineDownload(
+                            film = film,
+                            media = media,
+                            pageUrl = result.pageUrl,
+                            variants = variants
+                        )
+                    }
                 }
-                val (media, finalUrl) = result
-                val variants = OfflineDownloadRules.parseSelectableVariants(
-                    masterPlaylist = media.masterPlaylist,
-                    fallbackUrl = media.url,
-                    baseUrl = finalUrl
-                )
-                if (variants.isEmpty()) {
-                    historyDownloadNotice = "未找到可下载的清晰度档位，请点进影片详情页尝试缓存。"
-                    return@launch
-                }
-                pendingHistoryDownload = PendingHistoryOfflineDownload(
-                    film = film,
-                    media = media,
-                    pageUrl = finalUrl,
-                    variants = variants
-                )
             } finally {
                 resolvingHistoryFilmKey = null
             }
