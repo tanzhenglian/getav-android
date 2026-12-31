@@ -1534,6 +1534,7 @@ class StarsApiClientAndCacheTest {
             assertTrue(js.contains("bandwidth: 5500000"))
             assertTrue(js.contains("bandwidth: 2400000"))
             assertTrue(js.contains("bandwidth: 1100000"))
+            assertTrue(js.contains(".replace(/\\\\u002f/gi, \"/\")"))
         }
     }
 

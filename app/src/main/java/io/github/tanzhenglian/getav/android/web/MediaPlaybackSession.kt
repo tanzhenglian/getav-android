@@ -55,7 +55,6 @@ import kotlin.math.min
 sealed class PlaybackMode {
     data object Loading : PlaybackMode()
     data object Native : PlaybackMode()
-    data object WebPlayer : PlaybackMode()
     data class Error(val message: String, val isRateLimited: Boolean = false) : PlaybackMode()
 }
 
@@ -449,7 +448,7 @@ class MediaPlaybackSession(
 
         player.addListener(object : Player.Listener {
             override fun onPlaybackStateChanged(playbackState: Int) {
-                if (!active || _mode.value == PlaybackMode.WebPlayer) return
+                if (!active) return
                 when (playbackState) {
                     Player.STATE_READY -> {
                         _needsSiteConfirmation.value = false
@@ -507,7 +506,7 @@ class MediaPlaybackSession(
             }
 
             override fun onIsPlayingChanged(isPlaying: Boolean) {
-                if (!active || _mode.value == PlaybackMode.WebPlayer) return
+                if (!active) return
                 _playing.value = isPlaying
                 if (isPlaying) {
                     wantsPlayback = true
@@ -530,17 +529,17 @@ class MediaPlaybackSession(
             }
 
             override fun onPlayerError(error: PlaybackException) {
-                if (!active || _mode.value == PlaybackMode.WebPlayer) return
+                if (!active) return
                 recoverFromPlayerError(error)
             }
 
             override fun onTracksChanged(tracks: Tracks) {
-                if (!active || _mode.value == PlaybackMode.WebPlayer) return
+                if (!active) return
                 updateVideoTracks(tracks)
             }
 
             override fun onVideoSizeChanged(videoSize: VideoSize) {
-                if (!active || _mode.value == PlaybackMode.WebPlayer) return
+                if (!active) return
                 if (videoSize.height > 0) {
                     _activeVideoHeight.value = videoSize.height
                 }
@@ -770,21 +769,6 @@ class MediaPlaybackSession(
             ?: DEFAULT_FALLBACK_UA
     }
 
-    fun switchToWebPlayer() {
-        if (!active) return
-        resetResolutionState()
-        rulesBypassedForGate = true
-        _mode.value = PlaybackMode.WebPlayer
-        _status.value = "网页播放器"
-        loadUrl(entryUrl, ignoreCache = false)
-    }
-
-    fun switchToNativePlayer() {
-        if (!active) return
-        rulesBypassedForGate = false
-        reloadFilm()
-    }
-
     private fun startTimelineTicker() {
         timelineJob?.cancel()
         timelineJob = scope.launch {
@@ -796,7 +780,7 @@ class MediaPlaybackSession(
     }
 
     override fun onHlsRequestSniffed(request: SniffedHlsRequest) {
-        if (!active || source != null || _mode.value == PlaybackMode.WebPlayer || adPlaying) return
+        if (!active || source != null || adPlaying) return
         Log.i("GetAV", "MediaPlayback sniffed HLS stream")
         val existing = sniffedHls
         val isMaster = Regex("/(?:master|playlist|index|multivariant)\\.m3u8$", RegexOption.IGNORE_CASE)
@@ -819,27 +803,21 @@ class MediaPlaybackSession(
         timeoutJob = scope.launch {
             delay(45_000L)
             if (isActive && generation == currentGen && source == null && _mode.value == PlaybackMode.Loading) {
-                showError("站点未及时返回片源，可切换网页播放器或稍后重试。")
+                showError("站点未及时返回片源，请稍后重试。")
             }
         }
     }
 
     override fun onNavigationCommitted(url: String?) {
         if (url == "about:blank") return
-        if (_mode.value == PlaybackMode.WebPlayer) {
-            scope.launch { evaluateJsString("window.__getavAllowAudio = true;") }
-        } else if (_mode.value == PlaybackMode.Loading && source == null) {
+        if (_mode.value == PlaybackMode.Loading && source == null) {
             startResolving()
         }
     }
 
     override fun onNavigationFinished(url: String?) {
         if (url == "about:blank") return
-        if (_mode.value == PlaybackMode.WebPlayer) {
-            scope.launch {
-                evaluateJsString("window.__getavAllowAudio = true; document.querySelectorAll('video,audio').forEach(function(e){e.muted=false;});")
-            }
-        } else if (_mode.value == PlaybackMode.Loading && source == null) {
+        if (_mode.value == PlaybackMode.Loading && source == null) {
             startResolving()
         }
     }
@@ -900,7 +878,7 @@ class MediaPlaybackSession(
                     "protected" -> {
                         adPlaying = false
                         _needsSiteConfirmation.value = false
-                        showError("此片源受内容保护，建议切换网页播放器观看。")
+                        showError("此片源受内容保护，暂无法播放。")
                         return@launch
                     }
                     "prime" -> {
@@ -954,7 +932,7 @@ class MediaPlaybackSession(
                 delay(if (attempt < 8) 250L else 400L)
             }
             if (active && generation == currentGen && source == null && _mode.value == PlaybackMode.Loading) {
-                showError("暂未解析到直连视频流，可点下方切换网页播放器直接观看。")
+                showError("暂未解析到直连视频流，请重新载入或稍后重试。")
             }
         }
     }
@@ -1114,7 +1092,7 @@ class MediaPlaybackSession(
         val startBuffered = player.bufferedPosition
         timeoutJob = scope.launch {
             delay(15_000L)
-            if (!isActive || !active || _mode.value == PlaybackMode.WebPlayer) return@launch
+            if (!isActive || !active) return@launch
             if (player.playbackState == Player.STATE_BUFFERING && wantsPlayback) {
                 val nowPos = player.currentPosition
                 val nowBuffered = player.bufferedPosition
@@ -1162,7 +1140,7 @@ class MediaPlaybackSession(
                 _needsSiteConfirmation.value = true
                 source?.url?.let { VideoDiskCache.getInstance(appContext).invalidateManifest(it) }
                 if (refreshedAfterDenial) {
-                    showError("站点刷新后仍拒绝媒体请求。可前往影片页确认访问权限，或切换网页播放器。")
+                    showError("站点刷新后仍拒绝媒体请求，请前往影片页确认访问权限。")
                 } else {
                     refreshedAfterDenial = true
                     renewals++
@@ -1185,12 +1163,11 @@ class MediaPlaybackSession(
             renewals++
             reloadSource()
         } else {
-            showError("刷新片源后仍无法继续播放，可切换网页播放器或稍后重试。")
+            showError("刷新片源后仍无法继续播放，请稍后重试。")
         }
     }
 
     private fun updateTimeline() {
-        if (_mode.value == PlaybackMode.WebPlayer) return
         if (player.playbackState != Player.STATE_READY && player.playbackState != Player.STATE_BUFFERING) return
         val rawDuration = player.duration
         val duration = if (rawDuration != C.TIME_UNSET && rawDuration > 0L) rawDuration / 1000.0 else 0.0
@@ -1277,12 +1254,6 @@ class MediaPlaybackSession(
     fun pause() {
         wantsPlayback = false
         playingSinceMs = null
-        if (_mode.value == PlaybackMode.WebPlayer) {
-            scope.launch {
-                evaluateJsString("document.querySelectorAll('video,audio').forEach(function(e){e.pause();});")
-            }
-            return
-        }
         player.playWhenReady = false
         player.pause()
         _playing.value = false
