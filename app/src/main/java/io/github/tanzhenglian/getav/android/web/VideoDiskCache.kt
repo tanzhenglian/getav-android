@@ -50,7 +50,11 @@ internal class VideoDiskCache internal constructor(
         val key = cacheKey(url)
         val file = manifestFile(key)
         lastTouchMs.remove(file.name)
-        runCatching { file.delete() }
+        runCatching {
+            ioExecutor.execute {
+                runCatching { file.delete() }
+            }
+        }
     }
 
     fun hasSegment(url: String): Boolean {

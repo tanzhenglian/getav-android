@@ -911,8 +911,9 @@ class StarsApiClientAndCacheTest {
             assertTrue(cache.hasSegment(segUrl1))
             assertEquals(700, cache.readSegment(segUrl1)?.size)
 
-            // 验证 invalidateManifest 立刻使旧签名播放列表失效
+            // 验证 invalidateManifest 在 IO 线程串行执行并立刻使旧签名播放列表失效
             cache.invalidateManifest(manifestUrl)
+            cache.flushForTest()
             assertNull(cache.readManifest(manifestUrl))
 
             // 验证主站域名防护不区分 http/https 协议
@@ -1181,13 +1182,34 @@ class StarsApiClientAndCacheTest {
             manifestRetryManager.awaitJobForTest(manifestRetryFilm.libraryKey)
             assertNotNull(manifestRetryManager.completedRecord(manifestRetryFilm.libraryKey))
 
+            // 校验 startDownload 后立刻 pause 再 resume 仍能保留启动断点计划并完整完成，随后 delete 不留孤儿目录
+            val instantPauseFilm = Film(
+                url = "https://getav.vip/movies/abw-888",
+                title = "ABW-888 瞬时暂停恢复测试"
+            )
+            val instantPauseDir = File(offlineDir, OfflineDownloadRules.folderNameFor(instantPauseFilm.libraryKey))
+            manifestRetryManager.startDownload(instantPauseFilm, variant, source, null)
+            manifestRetryManager.pause(instantPauseFilm.libraryKey)
+            manifestRetryManager.awaitJobForTest(instantPauseFilm.libraryKey)
+            assertEquals(OfflineDownloadStatus.PAUSED, manifestRetryManager.recordFor(instantPauseFilm)?.status)
+            manifestRetryManager.resume(instantPauseFilm.libraryKey)
+            manifestRetryManager.awaitJobForTest(instantPauseFilm.libraryKey)
+            assertNotNull(manifestRetryManager.completedRecord(instantPauseFilm.libraryKey))
+
             // 删除后目录与索引一并清空
             manifestRetryManager.delete(film.libraryKey)
+            manifestRetryManager.awaitDeletionForTest(film.libraryKey)
             assertNull(manifestRetryManager.recordFor(film))
             manifestRetryManager.delete(interruptedFilm.libraryKey)
+            manifestRetryManager.awaitDeletionForTest(interruptedFilm.libraryKey)
             assertNull(manifestRetryManager.recordFor(interruptedFilm))
             manifestRetryManager.delete(manifestRetryFilm.libraryKey)
+            manifestRetryManager.awaitDeletionForTest(manifestRetryFilm.libraryKey)
             assertNull(manifestRetryManager.recordFor(manifestRetryFilm))
+            manifestRetryManager.delete(instantPauseFilm.libraryKey)
+            manifestRetryManager.awaitDeletionForTest(instantPauseFilm.libraryKey)
+            assertNull(manifestRetryManager.recordFor(instantPauseFilm))
+            assertFalse("Deleted movie folder must not leave orphaned files", instantPauseDir.exists())
         } finally {
             tempRoot.deleteRecursively()
         }

@@ -607,6 +607,7 @@ internal class MultiChannelMediaLoader(
     }
 
     private fun isManifestUrl(url: String): Boolean {
+        if (!filmSource.isHls) return false
         if (url == filmSource.url) return true
         val lower = url.lowercase(Locale.ROOT)
         val path = runCatching { URI(url).path?.lowercase(Locale.ROOT) }.getOrNull().orEmpty()
@@ -729,7 +730,11 @@ internal class MultiChannelMediaLoader(
                 }
                 val body = response.body ?: return ManifestFetchOutcome.Failed(IOException("Empty manifest body"))
                 val finalUrl = response.request.url.toString()
-                val bytes = body.bytes()
+                val declaredLength = body.contentLength()
+                if (declaredLength > MAX_MANIFEST_CACHE_BYTES) {
+                    return ManifestFetchOutcome.Failed(IOException("Manifest exceeds size limit: $declaredLength"))
+                }
+                val bytes = readBoundedManifestBytes(body.byteStream(), MAX_MANIFEST_CACHE_BYTES)
                 recordChannelThroughput(activeChannelIdx, bytes.size.toLong(), System.currentTimeMillis() - startedMs)
                 val cleanHeaders = mapOf(
                     "Content-Type" to listOf("application/vnd.apple.mpegurl"),
@@ -1132,6 +1137,23 @@ internal class MultiChannelMediaLoader(
                 schedulePrefetchIfIdle()
             }
         }
+    }
+
+    @Throws(IOException::class)
+    private fun readBoundedManifestBytes(stream: InputStream, maxBytes: Int): ByteArray {
+        val out = ByteArrayOutputStream(min(maxBytes, 64 * 1024))
+        val buf = ByteArray(16 * 1024)
+        var total = 0
+        while (true) {
+            val n = stream.read(buf)
+            if (n < 0) break
+            total += n
+            if (total > maxBytes) {
+                throw IOException("Manifest exceeds size limit: $maxBytes")
+            }
+            out.write(buf, 0, n)
+        }
+        return out.toByteArray()
     }
 
     private fun readBoundedBytes(stream: InputStream?, maxBytes: Int): ByteArray {

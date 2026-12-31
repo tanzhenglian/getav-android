@@ -19,6 +19,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -326,7 +327,9 @@ class OfflineDownloadManager internal constructor(
     private val stateLock = Any()
     private val indexFile = File(rootDir, "index.json")
     private val activeJobs = ConcurrentHashMap<String, Job>()
+    private val runningJobs = ConcurrentHashMap<String, Job>()
     private val pendingDeletions = ConcurrentHashMap<String, Job>()
+    private val bootstrapPlans = ConcurrentHashMap<String, OfflineDownloadPlan>()
     private val globalDownloadGate = Semaphore(MAX_CONCURRENT_FILMS)
 
     private val _records = MutableStateFlow<List<OfflineMovieRecord>>(emptyList())
@@ -390,14 +393,27 @@ class OfflineDownloadManager internal constructor(
         subtitle: SubtitleTrack?
     ) {
         val key = film.libraryKey
-        val previousJob = activeJobs.remove(key)
-        previousJob?.cancel()
+        val previousActive = activeJobs.remove(key)
+        previousActive?.cancel()
+        val previousRunning = runningJobs[key]
+        previousRunning?.cancel()
 
         val folder = OfflineDownloadRules.folderNameFor(key)
         val dir = File(rootDir, folder)
         val existing = recordForKey(key)
         val shouldWipeDir = existing != null &&
             (existing.qualityHeight != variant.height || existing.qualityLabel != variant.shortLabel)
+
+        val bootstrapPlan = OfflineDownloadPlan(
+            pageUrl = source.page,
+            userAgent = source.userAgent,
+            referrerPolicy = source.referrerPolicy,
+            cors = source.cors,
+            playlistUrl = variant.url,
+            subtitleUrl = subtitle?.url,
+            subtitleLabel = subtitle?.label
+        )
+        bootstrapPlans[key] = bootstrapPlan
 
         val now = System.currentTimeMillis()
         val initialRecord = OfflineMovieRecord(
@@ -422,39 +438,47 @@ class OfflineDownloadManager internal constructor(
 
         val job = scope.launch(start = CoroutineStart.LAZY) {
             val selfJob = coroutineContext[Job] ?: return@launch
-            previousJob?.cancelAndJoin()
-            pendingDeletions.remove(key)?.join()
-            if (shouldWipeDir) {
-                // 切换清晰度重新下载时在后台清空旧目录，避免混档及阻塞主线程
-                runCatching { dir.deleteRecursively() }
-            }
-            runCatching { if (!dir.exists()) dir.mkdirs() }
-            // 先落盘启动计划，确保在 Manifest 拉取阶段暂停或失败也能断点恢复
-            val bootstrapPlan = OfflineDownloadPlan(
-                pageUrl = source.page,
-                userAgent = source.userAgent,
-                referrerPolicy = source.referrerPolicy,
-                cors = source.cors,
-                playlistUrl = variant.url,
-                subtitleUrl = subtitle?.url,
-                subtitleLabel = subtitle?.label
-            )
-            runCatching {
-                writeAtomically(
-                    File(dir, PLAN_FILE_NAME),
-                    json.encodeToString(bootstrapPlan).toByteArray(Charsets.UTF_8)
+            try {
+                withContext(NonCancellable) {
+                    previousActive?.cancelAndJoin()
+                    if (previousRunning != null && previousRunning !== previousActive) {
+                        previousRunning.cancelAndJoin()
+                    }
+                    pendingDeletions[key]?.join()
+                    val stillTracked = synchronized(stateLock) {
+                        val rec = _records.value.firstOrNull { it.id == key }
+                        rec != null && rec.folderName == folder &&
+                            (activeJobs[key] === selfJob || rec.status == OfflineDownloadStatus.PAUSED)
+                    }
+                    if (!stillTracked) return@withContext
+                    if (shouldWipeDir) {
+                        // 切换清晰度重新下载时在后台清空旧目录，避免混档及阻塞主线程
+                        runCatching { dir.deleteRecursively() }
+                    }
+                    runCatching { if (!dir.exists()) dir.mkdirs() }
+                    runCatching {
+                        writeAtomically(
+                            File(dir, PLAN_FILE_NAME),
+                            json.encodeToString(bootstrapPlan).toByteArray(Charsets.UTF_8)
+                        )
+                    }
+                }
+                coroutineContext.ensureActive()
+                runFreshDownload(
+                    filmKey = key,
+                    myJob = selfJob,
+                    folderDir = dir,
+                    playlistUrl = variant.url,
+                    source = source,
+                    subtitle = subtitle
                 )
+            } finally {
+                activeJobs.remove(key, selfJob)
+                runningJobs.remove(key, selfJob)
             }
-            runFreshDownload(
-                filmKey = key,
-                myJob = selfJob,
-                folderDir = dir,
-                playlistUrl = variant.url,
-                source = source,
-                subtitle = subtitle
-            )
         }
         activeJobs[key] = job
+        runningJobs[key] = job
         job.start()
     }
 
@@ -480,27 +504,11 @@ class OfflineDownloadManager internal constructor(
         if (existing.status != OfflineDownloadStatus.PAUSED && existing.status != OfflineDownloadStatus.FAILED) return
 
         val dir = movieDirectory(existing)
-        val planFile = File(dir, PLAN_FILE_NAME)
-        val plan = runCatching {
-            if (planFile.isFile) json.decodeFromString<OfflineDownloadPlan>(planFile.readText()) else null
-        }.getOrNull()
+        val previousActive = activeJobs.remove(filmKey)
+        previousActive?.cancel()
+        val previousRunning = runningJobs[filmKey]
+        previousRunning?.cancel()
 
-        if (plan == null) {
-            synchronized(stateLock) {
-                mutateLocked(filmKey) { rec ->
-                    rec.copy(
-                        status = OfflineDownloadStatus.FAILED,
-                        errorMessage = "缺少断点信息，请删除后重新缓存",
-                        updatedAtMs = System.currentTimeMillis()
-                    )
-                }
-                saveIndexLocked()
-            }
-            return
-        }
-
-        val previousJob = activeJobs.remove(filmKey)
-        previousJob?.cancel()
         synchronized(stateLock) {
             mutateLocked(filmKey) { rec ->
                 rec.copy(
@@ -514,39 +522,64 @@ class OfflineDownloadManager internal constructor(
 
         val job = scope.launch(start = CoroutineStart.LAZY) {
             val selfJob = coroutineContext[Job] ?: return@launch
-            previousJob?.cancelAndJoin()
-            pendingDeletions.remove(filmKey)?.join()
-            if (plan.segmentUrls.isEmpty()) {
-                val source = FilmSource(
-                    url = plan.playlistUrl,
-                    page = plan.pageUrl,
-                    userAgent = plan.userAgent,
-                    referrerPolicy = plan.referrerPolicy,
-                    cors = plan.cors,
-                    isHls = true
-                )
-                val subtitle = plan.subtitleUrl?.let {
-                    SubtitleTrack(url = it, label = plan.subtitleLabel ?: "中文字幕", lang = "zh")
+            try {
+                previousActive?.cancelAndJoin()
+                if (previousRunning != null && previousRunning !== previousActive) {
+                    previousRunning.cancelAndJoin()
                 }
-                runFreshDownload(
-                    filmKey = filmKey,
-                    myJob = selfJob,
-                    folderDir = dir,
-                    playlistUrl = plan.playlistUrl,
-                    source = source,
-                    subtitle = subtitle
-                )
-            } else {
-                executePlan(filmKey = filmKey, myJob = selfJob, folderDir = dir, plan = plan)
+                pendingDeletions[filmKey]?.join()
+                coroutineContext.ensureActive()
+
+                val planFile = File(dir, PLAN_FILE_NAME)
+                val plan = runCatching {
+                    if (planFile.isFile) json.decodeFromString<OfflineDownloadPlan>(planFile.readText()) else null
+                }.getOrNull() ?: bootstrapPlans[filmKey]
+
+                if (plan == null) {
+                    markFailedIfCurrent(filmKey, selfJob, "缺少断点信息，请删除后重新缓存")
+                    return@launch
+                }
+                if (!dir.exists()) runCatching { dir.mkdirs() }
+
+                if (plan.segmentUrls.isEmpty()) {
+                    val source = FilmSource(
+                        url = plan.playlistUrl,
+                        page = plan.pageUrl,
+                        userAgent = plan.userAgent,
+                        referrerPolicy = plan.referrerPolicy,
+                        cors = plan.cors,
+                        isHls = true
+                    )
+                    val subtitle = plan.subtitleUrl?.let {
+                        SubtitleTrack(url = it, label = plan.subtitleLabel ?: "中文字幕", lang = "zh")
+                    }
+                    runFreshDownload(
+                        filmKey = filmKey,
+                        myJob = selfJob,
+                        folderDir = dir,
+                        playlistUrl = plan.playlistUrl,
+                        source = source,
+                        subtitle = subtitle
+                    )
+                } else {
+                    executePlan(filmKey = filmKey, myJob = selfJob, folderDir = dir, plan = plan)
+                }
+            } finally {
+                activeJobs.remove(filmKey, selfJob)
+                runningJobs.remove(filmKey, selfJob)
             }
         }
         activeJobs[filmKey] = job
+        runningJobs[filmKey] = job
         job.start()
     }
 
     fun delete(filmKey: String) {
-        val oldJob = activeJobs.remove(filmKey)
-        oldJob?.cancel()
+        val oldActive = activeJobs.remove(filmKey)
+        oldActive?.cancel()
+        val oldRunning = runningJobs[filmKey]
+        oldRunning?.cancel()
+        bootstrapPlans.remove(filmKey)
         val removed = synchronized(stateLock) {
             val current = _records.value
             val target = current.firstOrNull { it.id == filmKey }
@@ -557,12 +590,15 @@ class OfflineDownloadManager internal constructor(
             target
         }
         if (removed != null) {
-            val prevDelete = pendingDeletions.remove(filmKey)
+            val prevDelete = pendingDeletions[filmKey]
             val delJob = scope.launch(start = CoroutineStart.LAZY) {
                 val self = coroutineContext[Job]
                 try {
                     prevDelete?.join()
-                    oldJob?.cancelAndJoin()
+                    oldActive?.cancelAndJoin()
+                    if (oldRunning != null && oldRunning !== oldActive) {
+                        oldRunning.cancelAndJoin()
+                    }
                     runCatching { movieDirectory(removed).deleteRecursively() }
                 } finally {
                     if (self != null) pendingDeletions.remove(filmKey, self)
@@ -574,9 +610,12 @@ class OfflineDownloadManager internal constructor(
     }
 
     fun deleteAll() {
-        val jobs = activeJobs.values.toList()
+        val activeSnapshot = activeJobs.values.toList()
         activeJobs.clear()
-        jobs.forEach { it.cancel() }
+        bootstrapPlans.clear()
+        val runningSnapshot = runningJobs.values.toList()
+        activeSnapshot.forEach { it.cancel() }
+        runningSnapshot.forEach { it.cancel() }
         val removedItems = synchronized(stateLock) {
             val old = _records.value
             _records.value = emptyList()
@@ -588,7 +627,8 @@ class OfflineDownloadManager internal constructor(
             val self = coroutineContext[Job]
             try {
                 prevDeletes.forEach { it.join() }
-                jobs.forEach { it.cancelAndJoin() }
+                activeSnapshot.forEach { it.cancelAndJoin() }
+                runningSnapshot.forEach { it.cancelAndJoin() }
                 removedItems.forEach { rec -> runCatching { movieDirectory(rec).deleteRecursively() } }
             } finally {
                 if (self != null) {
@@ -624,6 +664,11 @@ class OfflineDownloadManager internal constructor(
 
     internal suspend fun awaitJobForTest(filmKey: String) {
         activeJobs[filmKey]?.join()
+        runningJobs[filmKey]?.join()
+    }
+
+    internal suspend fun awaitDeletionForTest(filmKey: String) {
+        pendingDeletions[filmKey]?.join()
     }
 
     private suspend fun runFreshDownload(
@@ -686,13 +731,10 @@ class OfflineDownloadManager internal constructor(
     ): Pair<String, String> {
         var currentUrl = initialUrl
         repeat(2) { hop ->
-            val cachedBytes = diskCache?.readManifest(currentUrl)
-            val (rawText, baseUrl) = if (cachedBytes != null) {
-                String(cachedBytes, Charsets.UTF_8) to currentUrl
-            } else {
-                val fetched = bytesFetcher(currentUrl, source)
-                String(fetched.data, Charsets.UTF_8) to fetched.finalUrl
-            }
+            // 离线下载始终直拉最新 Manifest，避免复用已过期的签名分片地址（视频分片仍自动复用本地 VideoDiskCache）
+            val fetched = bytesFetcher(currentUrl, source)
+            val rawText = String(fetched.data, Charsets.UTF_8)
+            val baseUrl = fetched.finalUrl
             val cleaned = rawText.trimStart('\uFEFF')
             if (!cleaned.startsWith("#EXTM3U")) {
                 throw OfflineDownloadException("无法解析影片播放列表")
@@ -743,26 +785,32 @@ class OfflineDownloadManager internal constructor(
                 if (!target.isFile || target.length() <= 0L) {
                     val data = diskCache?.readSegment(asset.remoteUrl)
                         ?: bytesFetcher(asset.remoteUrl, source).data
+                    coroutineContext.ensureActive()
                     writeAtomically(target, data)
                 }
             }
 
-            // 2. 字幕按需落盘（失败不阻断视频离线缓存）
+            // 2. 字幕按需落盘（失败不阻断视频离线缓存，但不吞取消异常）
             val subUrl = plan.subtitleUrl
             if (!subUrl.isNullOrBlank()) {
                 val vttFile = File(folderDir, "subtitle.vtt")
                 val hasVtt = if (vttFile.isFile && vttFile.length() > 0L) {
                     true
                 } else {
-                    runCatching {
+                    try {
                         val fetched = bytesFetcher(subUrl, source)
+                        coroutineContext.ensureActive()
                         if (fetched.data.isNotEmpty()) {
                             writeAtomically(vttFile, fetched.data)
                             true
                         } else {
                             false
                         }
-                    }.getOrDefault(false)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        false
+                    }
                 }
                 if (hasVtt) {
                     synchronized(stateLock) {
@@ -855,10 +903,12 @@ class OfflineDownloadManager internal constructor(
                 }
             }
 
-            // 5. 全部完成：清理断点计划文件并标记 COMPLETED
-            runCatching { File(folderDir, PLAN_FILE_NAME).delete() }
+            // 5. 全部完成：校验仍为当前活跃任务后再清理断点计划文件并标记 COMPLETED
+            coroutineContext.ensureActive()
             synchronized(stateLock) {
                 if (activeJobs[filmKey] !== myJob) return
+                runCatching { File(folderDir, PLAN_FILE_NAME).delete() }
+                bootstrapPlans.remove(filmKey)
                 mutateLocked(filmKey) { rec ->
                     rec.copy(
                         status = OfflineDownloadStatus.COMPLETED,
