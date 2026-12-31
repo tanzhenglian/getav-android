@@ -43,6 +43,9 @@ import java.io.File
 import java.io.IOException
 import java.io.InputStream
 import java.net.URI
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
@@ -109,7 +112,8 @@ internal data class OfflineDownloadPlan(
     val mapAssets: List<OfflineLocalAsset> = emptyList(),
     val subtitleUrl: String? = null,
     val subtitleLabel: String? = null,
-    val segmentUrls: List<String> = emptyList()
+    val segmentUrls: List<String> = emptyList(),
+    val segmentSizes: Map<Int, Long> = emptyMap()
 )
 
 internal data class RewrittenOfflinePlaylist(
@@ -234,13 +238,25 @@ object OfflineDownloadRules {
             if (line.isEmpty()) continue
             when {
                 line.startsWith("#EXT-X-KEY:", ignoreCase = true) -> {
-                    val rewritten = rewriteUriAttribute(line, baseUri, keyUrlToFile) { idx ->
+                    val rewritten = rewriteUriAttribute(
+                        line = line,
+                        baseUri = baseUri,
+                        mapping = keyUrlToFile,
+                        requireUri = false,
+                        invalidErrorMessage = "播放列表包含无效密钥地址"
+                    ) { idx ->
                         if (idx == 0) "key.bin" else "key-$idx.bin"
                     }
                     outputLines.add(rewritten)
                 }
                 line.startsWith("#EXT-X-MAP:", ignoreCase = true) -> {
-                    val rewritten = rewriteUriAttribute(line, baseUri, mapUrlToFile) { idx ->
+                    val rewritten = rewriteUriAttribute(
+                        line = line,
+                        baseUri = baseUri,
+                        mapping = mapUrlToFile,
+                        requireUri = true,
+                        invalidErrorMessage = "播放列表包含无效初始化分片地址"
+                    ) { idx ->
                         "init-$idx.mp4"
                     }
                     outputLines.add(rewritten)
@@ -250,7 +266,7 @@ object OfflineDownloadRules {
                 }
                 else -> {
                     val resolved = resolveHttpUrl(line, baseUri)
-                        ?: throw IOException("播放列表包含无法解析的分片地址：$line")
+                        ?: throw IOException("播放列表包含无效分片地址（第 ${segmentUrls.size + 1} 段）")
                     val idx = segmentUrls.size
                     segmentUrls.add(resolved)
                     outputLines.add("seg-$idx.ts")
@@ -272,11 +288,18 @@ object OfflineDownloadRules {
         line: String,
         baseUri: URI?,
         mapping: LinkedHashMap<String, String>,
+        requireUri: Boolean,
+        invalidErrorMessage: String,
         fileNameBuilder: (Int) -> String
     ): String {
-        val match = uriAttrRegex.find(line) ?: return line
+        val match = uriAttrRegex.find(line)
+        if (match == null) {
+            if (requireUri) throw IOException(invalidErrorMessage)
+            return line
+        }
         val rawUri = match.groupValues[1]
-        val resolved = resolveHttpUrl(rawUri, baseUri) ?: return line
+        val resolved = resolveHttpUrl(rawUri, baseUri)
+            ?: throw IOException(invalidErrorMessage)
         val localName = mapping.getOrPut(resolved) { fileNameBuilder(mapping.size) }
         val range = match.groups[1]?.range ?: return line
         return line.substring(0, range.first) + localName + line.substring(range.last + 1)
@@ -820,21 +843,36 @@ class OfflineDownloadManager internal constructor(
                 }
             }
 
-            // 3. 扫描已落盘分片，计算断点续传待下载列表
+            // 3. 扫描已落盘分片，计算断点续传待下载列表（若计划中记录了分片预期字节数则校验长度防截断）
             val total = plan.segmentUrls.size
             if (total == 0) {
                 throw OfflineDownloadException("播放列表中未找到有效分片")
             }
+            val verifiedSizes = ConcurrentHashMap<Int, Long>(plan.segmentSizes)
             var initialCompleted = 0
             var initialBytes = 0L
             val pendingIndices = ArrayList<Int>(total)
             for (idx in 0 until total) {
                 val segFile = File(folderDir, "seg-$idx.ts")
-                if (segFile.isFile && segFile.length() > 0L) {
+                val expectedSize = verifiedSizes[idx]
+                val fileSize = if (segFile.isFile) segFile.length() else 0L
+                val intact = fileSize > 0L && (expectedSize == null || fileSize == expectedSize)
+                if (intact) {
                     initialCompleted++
-                    initialBytes += segFile.length()
+                    initialBytes += fileSize
                 } else {
                     pendingIndices.add(idx)
+                }
+            }
+
+            fun persistVerifiedPlanSizes() {
+                if (verifiedSizes.isEmpty()) return
+                val updatedPlan = plan.copy(segmentSizes = HashMap(verifiedSizes))
+                runCatching {
+                    writeAtomically(
+                        File(folderDir, PLAN_FILE_NAME),
+                        json.encodeToString(updatedPlan).toByteArray(Charsets.UTF_8)
+                    )
                 }
             }
 
@@ -857,53 +895,70 @@ class OfflineDownloadManager internal constructor(
 
             // 4. 全局并发限流 + 单片 2 路并发拉取剩余分片（已看过片段自动 0 流量复用本地 VideoDiskCache）
             if (pendingIndices.isNotEmpty()) {
-                globalDownloadGate.withPermit {
-                    val cursor = AtomicInteger(0)
-                    val workerCount = min(MAX_CONCURRENT_SEGMENTS, pendingIndices.size)
-                    coroutineScope {
-                        (0 until workerCount).map {
-                            async {
-                                while (true) {
-                                    coroutineContext.ensureActive()
-                                    val pos = cursor.getAndIncrement()
-                                    if (pos >= pendingIndices.size) break
-                                    val segIdx = pendingIndices[pos]
-                                    val remoteUrl = plan.segmentUrls[segIdx]
-                                    val targetFile = File(folderDir, "seg-$segIdx.ts")
-                                    val data = diskCache?.readSegment(remoteUrl)
-                                        ?: bytesFetcher(remoteUrl, source).data
-                                    coroutineContext.ensureActive()
-                                    writeAtomically(targetFile, data)
+                try {
+                    globalDownloadGate.withPermit {
+                        val cursor = AtomicInteger(0)
+                        val workerCount = min(MAX_CONCURRENT_SEGMENTS, pendingIndices.size)
+                        coroutineScope {
+                            (0 until workerCount).map {
+                                async {
+                                    while (true) {
+                                        coroutineContext.ensureActive()
+                                        val pos = cursor.getAndIncrement()
+                                        if (pos >= pendingIndices.size) break
+                                        val segIdx = pendingIndices[pos]
+                                        val remoteUrl = plan.segmentUrls[segIdx]
+                                        val targetFile = File(folderDir, "seg-$segIdx.ts")
+                                        val data = diskCache?.readSegment(remoteUrl)
+                                            ?: bytesFetcher(remoteUrl, source).data
+                                        coroutineContext.ensureActive()
+                                        writeAtomically(targetFile, data)
+                                        verifiedSizes[segIdx] = data.size.toLong()
 
-                                    completedCounter.incrementAndGet()
-                                    bytesCounter.addAndGet(data.size.toLong())
-                                    val now = System.currentTimeMillis()
-                                    val prevSave = lastSaveMs.get()
-                                    val shouldPersist = (now - prevSave >= PROGRESS_PERSIST_INTERVAL_MS) &&
-                                        lastSaveMs.compareAndSet(prevSave, now)
-                                    synchronized(stateLock) {
-                                        if (activeJobs[filmKey] === myJob) {
-                                            val latestDone = completedCounter.get()
-                                            val latestBytes = bytesCounter.get()
-                                            mutateLocked(filmKey) { rec ->
-                                                rec.copy(
-                                                    completedSegments = latestDone,
-                                                    downloadedBytes = latestBytes,
-                                                    updatedAtMs = now
-                                                )
+                                        completedCounter.incrementAndGet()
+                                        bytesCounter.addAndGet(data.size.toLong())
+                                        val now = System.currentTimeMillis()
+                                        val prevSave = lastSaveMs.get()
+                                        val shouldPersist = (now - prevSave >= PROGRESS_PERSIST_INTERVAL_MS) &&
+                                            lastSaveMs.compareAndSet(prevSave, now)
+                                        synchronized(stateLock) {
+                                            if (activeJobs[filmKey] === myJob) {
+                                                val latestDone = completedCounter.get()
+                                                val latestBytes = bytesCounter.get()
+                                                mutateLocked(filmKey) { rec ->
+                                                    rec.copy(
+                                                        completedSegments = latestDone,
+                                                        downloadedBytes = latestBytes,
+                                                        updatedAtMs = now
+                                                    )
+                                                }
+                                                if (shouldPersist) {
+                                                    saveIndexLocked()
+                                                    persistVerifiedPlanSizes()
+                                                }
                                             }
-                                            if (shouldPersist) saveIndexLocked()
                                         }
                                     }
                                 }
-                            }
-                        }.awaitAll()
+                            }.awaitAll()
+                        }
                     }
+                } catch (e: CancellationException) {
+                    persistVerifiedPlanSizes()
+                    throw e
+                } catch (e: Exception) {
+                    persistVerifiedPlanSizes()
+                    throw e
                 }
             }
 
-            // 5. 全部完成：校验仍为当前活跃任务后再清理断点计划文件并标记 COMPLETED
+            // 5. 全部完成：先核验本地 index.m3u8 存在且非空，再清理断点计划文件并标记 COMPLETED
             coroutineContext.ensureActive()
+            val localPlaylist = File(folderDir, "index.m3u8")
+            if (!localPlaylist.isFile || localPlaylist.length() <= 0L) {
+                persistVerifiedPlanSizes()
+                throw OfflineDownloadException("离线播放清单已缺失，请重新缓存")
+            }
             synchronized(stateLock) {
                 if (activeJobs[filmKey] !== myJob) return
                 runCatching { File(folderDir, PLAN_FILE_NAME).delete() }
@@ -1010,9 +1065,21 @@ class OfflineDownloadManager internal constructor(
         }
         val tmp = File(target.parentFile, "${target.name}.tmp")
         tmp.writeBytes(data)
-        if (!tmp.renameTo(target)) {
-            target.writeBytes(data)
+        if (tmp.renameTo(target)) return
+        try {
+            try {
+                Files.move(
+                    tmp.toPath(),
+                    target.toPath(),
+                    StandardCopyOption.REPLACE_EXISTING,
+                    StandardCopyOption.ATOMIC_MOVE
+                )
+            } catch (_: AtomicMoveNotSupportedException) {
+                Files.move(tmp.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING)
+            }
+        } catch (e: Exception) {
             runCatching { tmp.delete() }
+            throw IOException("离线文件写入失败", e)
         }
     }
 

@@ -107,6 +107,7 @@ import io.github.tanzhenglian.getav.android.web.CatalogState
 import io.github.tanzhenglian.getav.android.web.MediaPlaybackSession
 import io.github.tanzhenglian.getav.android.web.PlaybackMode
 import io.github.tanzhenglian.getav.android.web.SiteFetcher
+import io.github.tanzhenglian.getav.android.web.SubtitleTrack
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
@@ -204,12 +205,15 @@ fun FilmDetailScreen(
     fun beginOfflineDownload(variant: OfflineQualityVariant) {
         val ctx = playback.activeDownloadContext()
         val ssr = metadata?.media
+        val fallbackSubtitle = ssr?.subtitles?.firstOrNull()?.let {
+            SubtitleTrack(url = it.url, label = it.label, lang = it.lang)
+        }
         when {
             ctx != null -> offlineDownloads.startDownload(
                 film = latestFilm,
                 variant = variant,
                 source = ctx.first,
-                subtitle = ctx.second
+                subtitle = ctx.second ?: fallbackSubtitle
             )
             ssr != null -> offlineDownloads.startDownload(
                 film = latestFilm,
@@ -608,7 +612,7 @@ fun FilmDetailScreen(
         JumpToTimeDialog(
             timeline = timeline,
             onDismiss = { showJumpDialog = false },
-            onSeek = { playback.seek(it) }
+            onSeek = { playback.seek(it, exact = true) }
         )
     }
 

@@ -79,6 +79,9 @@ open class WebSession(
     var isPageLoading: Boolean = false
         protected set
     @Volatile
+    var mainFrameLoadFailed: Boolean = false
+        protected set
+    @Volatile
     var currentUrl: String? = null
         protected set
 
@@ -226,6 +229,7 @@ open class WebSession(
             if (isDestroyed) return
             isPageLoading = true
             hasCommittedDocument = false
+            mainFrameLoadFailed = false
             currentUrl = url
             onNavigationStarted(url)
         }
@@ -265,6 +269,7 @@ open class WebSession(
             if (isDestroyed || !request.isForMainFrame) return
             Log.e("GetAV", "WebSession onReceivedError url=${request.url} code=${error.errorCode} desc=${error.description}")
             isPageLoading = false
+            mainFrameLoadFailed = true
             val code = error.errorCode
             val isNetwork = code in setOf(
                 ERROR_HOST_LOOKUP,

@@ -988,12 +988,12 @@ class CatalogSession(
     }
 
     override fun onNavigationCommitted(url: String?) {
-        if (!active || fastFetchJob != null) return
+        if (!active || needsRecovery || mainFrameLoadFailed || fastFetchJob != null) return
         readPage()
     }
 
     override fun onNavigationFinished(url: String?) {
-        if (needsRecovery || fastFetchJob != null) return
+        if (needsRecovery || mainFrameLoadFailed || fastFetchJob != null) return
         if (page == CatalogPage.HOME &&
             (readingJob != null || (_state.value == CatalogState.Ready && pendingPage == null && !awaitingHomeBatch))
         ) return

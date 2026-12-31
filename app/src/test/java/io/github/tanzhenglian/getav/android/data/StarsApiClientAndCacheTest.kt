@@ -1963,7 +1963,7 @@ class StarsApiClientAndCacheTest {
                 body: emptyNode,
                 querySelector(sel) {
                   if (sel === "base[href]") return baseTagHref ? { getAttribute: () => baseTagHref } : null;
-                  if (sel.includes("main")) return emptyNode;
+                  if (sel === "main, [role=main]") return emptyNode;
                   return null;
                 },
                 querySelectorAll(sel) {
@@ -2000,6 +2000,51 @@ class StarsApiClientAndCacheTest {
             if (c2.detail.media.subtitles[0].url !== "https://example.org/cdn/v2/subs/base.vtt") {
               throw new Error("Catalog.js <base href> failed: " + JSON.stringify(c2.detail.media.subtitles));
             }
+
+            // 4. Offline error document must NEVER be recognized as film detail (#17)
+            function runCatalogOffline(headingText, docTitle, hasMainFrameError) {
+              const h1El = {
+                nodeType: 1, childNodes: [{ nodeType: 3, textContent: headingText }],
+                textContent: headingText, innerText: headingText,
+                offsetWidth: 200, offsetHeight: 40,
+                getClientRects: () => [{ width: 200, height: 40 }],
+                closest: () => null, matches: () => false, getAttribute: () => null,
+                querySelector: () => null, querySelectorAll: () => []
+              };
+              const bodyNode = {
+                nodeType: 1, childNodes: [h1El], textContent: headingText + " Retry",
+                closest: () => null, matches: () => false, getAttribute: () => null,
+                querySelector: () => null,
+                querySelectorAll(sel) { return sel === "h1" ? [h1El] : []; },
+                lastElementChild: h1El
+              };
+              const doc = {
+                defaultView: null,
+                baseURI: "https://getav.live/zh/videos/silkc-244",
+                title: docTitle,
+                body: bodyNode,
+                querySelector(sel) {
+                  if (hasMainFrameError && sel.includes("#main-frame-error")) return bodyNode;
+                  return null;
+                },
+                querySelectorAll() { return []; }
+              };
+              const fn = vm.runInNewContext(catalogCode, {
+                URL,
+                location: { href: "https://getav.live/zh/videos/silkc-244" },
+                Node: { TEXT_NODE: 3, ELEMENT_NODE: 1 }
+              });
+              return JSON.parse(fn("detail", doc, "https://getav.live/zh/videos/silkc-244", ["getav.live"]));
+            }
+            if (runCatalogOffline("You are offline", "You are offline", false).detail !== null) {
+              throw new Error("Offline page 'You are offline' was wrongly recognized as detail");
+            }
+            if (runCatalogOffline("网络连接已断开", "网页无法打开", false).detail !== null) {
+              throw new Error("Chinese offline page was wrongly recognized as detail");
+            }
+            if (runCatalogOffline("Some Error", "Error", true).detail !== null) {
+              throw new Error("#main-frame-error page was wrongly recognized as detail");
+            }
             console.log("JS_REGRESSION_OK");
         """.trimIndent()
 
@@ -2010,5 +2055,147 @@ class StarsApiClientAndCacheTest {
         val code = proc.waitFor()
         assertEquals("JS execution failed:\n$output", 0, code)
         assertTrue("Expected JS_REGRESSION_OK in:\n$output", output.contains("JS_REGRESSION_OK"))
+    }
+
+    @Test
+    fun offlineDownload_rejectsInvalidMapUriSanitizesErrorsAndVerifiesManifestAndTruncatedSegment() = runBlocking {
+        // #12: #EXT-X-MAP 无效 URI 必须失败（且 #EXT-X-KEY:METHOD=NONE 保持合法）
+        val badMapPlaylist = """
+            #EXTM3U
+            #EXT-X-KEY:METHOD=NONE
+            #EXT-X-MAP:URI="init bad.mp4"
+            #EXTINF:6,
+            a.ts
+            #EXTINF:6,
+            b.ts
+            #EXT-X-ENDLIST
+        """.trimIndent()
+        try {
+            OfflineDownloadRules.parseAndRewritePlaylist(badMapPlaylist, "https://cdn.example.org/test.m3u8")
+            fail("Expected IOException for invalid #EXT-X-MAP URI")
+        } catch (e: IOException) {
+            assertFalse(e.message.orEmpty().contains("init bad.mp4"))
+        }
+
+        val validMapAndNoneKey = """
+            #EXTM3U
+            #EXT-X-KEY:METHOD=NONE
+            #EXT-X-MAP:URI="init.mp4"
+            #EXTINF:6,
+            a.ts
+            #EXT-X-ENDLIST
+        """.trimIndent()
+        val parsedValid = OfflineDownloadRules.parseAndRewritePlaylist(validMapAndNoneKey, "https://cdn.example.org/test.m3u8")
+        assertEquals(1, parsedValid.mapAssets.size)
+        assertEquals("init-0.mp4", parsedValid.mapAssets[0].fileName)
+        assertEquals(0, parsedValid.keyAssets.size)
+
+        // #15: 错误消息与持久化 index.json 不得泄露原始 URL 签名参数
+        val markerDir = Files.createTempDirectory("getav-err-sanitize").toFile()
+        try {
+            val badMarkerPlaylist = "#EXTM3U\n#EXTINF:5,\na b.ts?sig=QA_MARKER\n#EXTINF:5,\nb.ts\n#EXT-X-ENDLIST\n"
+            val film = Film(url = "https://example.org/zh/v/san-001", title = "SAN-001")
+            val manager = OfflineDownloadManager(
+                rootDir = markerDir,
+                diskCache = null,
+                defaultUserAgentProvider = { "TestUA" },
+                cookieProvider = { null },
+                bytesFetcher = { url, _ -> FetchedOfflineBytes(badMarkerPlaylist.toByteArray(Charsets.UTF_8), url) }
+            )
+            val variant = OfflineQualityVariant("https://cdn.example.org/m.m3u8", "480p", "480p", 480, 1_100_000)
+            manager.startDownload(film, variant, FilmSource(variant.url, film.url, "UA", isHls = true), null)
+            manager.awaitJobForTest(film.libraryKey)
+            val rec = manager.recordFor(film)
+            assertEquals(OfflineDownloadStatus.FAILED, rec?.status)
+            assertFalse("errorMessage must not leak raw URI marker", rec?.errorMessage.orEmpty().contains("QA_MARKER"))
+            val indexText = File(markerDir, "index.json").readText()
+            assertFalse("index.json must not leak raw URI marker", indexText.contains("QA_MARKER"))
+        } finally {
+            markerDir.deleteRecursively()
+        }
+
+        // #13 & #14: 暂停后校验缺失/零字节 index.m3u8 拦截完成 + 截断分片自动重拉修复
+        val resumeDir = Files.createTempDirectory("getav-resume-integrity").toFile()
+        try {
+            val segABytes = "segment-a-full-28-bytes-0001".toByteArray(Charsets.UTF_8)
+            val segBBytes = "segment-b-full-28-bytes-0002".toByteArray(Charsets.UTF_8)
+            val twoSegPlaylist = "#EXTM3U\n#EXTINF:5,\na.ts\n#EXTINF:5,\nb.ts\n#EXT-X-ENDLIST\n"
+            val segACompleted = AtomicBoolean(false)
+            val blockSegB = AtomicBoolean(true)
+            val segAFetchCount = AtomicInteger(0)
+
+            val film = Film(url = "https://example.org/zh/v/res-001", title = "RES-001")
+            val manager = OfflineDownloadManager(
+                rootDir = resumeDir,
+                diskCache = null,
+                defaultUserAgentProvider = { "TestUA" },
+                cookieProvider = { null },
+                bytesFetcher = { url, _ ->
+                    when {
+                        url.endsWith("m.m3u8") -> FetchedOfflineBytes(twoSegPlaylist.toByteArray(Charsets.UTF_8), url)
+                        url.endsWith("a.ts") -> {
+                            segAFetchCount.incrementAndGet()
+                            segACompleted.set(true)
+                            FetchedOfflineBytes(segABytes, url)
+                        }
+                        url.endsWith("b.ts") -> {
+                            while (blockSegB.get()) {
+                                Thread.sleep(15L)
+                            }
+                            FetchedOfflineBytes(segBBytes, url)
+                        }
+                        else -> throw IOException("Unexpected $url")
+                    }
+                }
+            )
+            val variant = OfflineQualityVariant("https://cdn.example.org/m.m3u8", "480p", "480p", 480, 1_100_000)
+            manager.startDownload(film, variant, FilmSource(variant.url, film.url, "UA", isHls = true), null)
+            var waited = 0
+            while (!segACompleted.get() && waited < 2000) {
+                delay(15L)
+                waited += 15
+            }
+            val movieDir = File(resumeDir, OfflineDownloadRules.folderNameFor(film.libraryKey))
+            while (!File(movieDir, "seg-0.ts").isFile && waited < 2000) {
+                delay(15L)
+                waited += 15
+            }
+            manager.pause(film.libraryKey)
+            blockSegB.set(false)
+            manager.awaitJobForTest(film.libraryKey)
+
+            // 模拟外部截断 seg-0.ts 为 1 字节，且删除 index.m3u8
+            val seg0 = File(movieDir, "seg-0.ts")
+            seg0.writeBytes(byteArrayOf(0x47))
+            val m3u8 = File(movieDir, "index.m3u8")
+            val m3u8Backup = m3u8.readBytes()
+            assertTrue(m3u8.delete())
+
+            // #13: 缺失 index.m3u8 时续传必须标记 FAILED（同时已重拉修复被截断的 seg-0.ts）
+            manager.resume(film.libraryKey)
+            manager.awaitJobForTest(film.libraryKey)
+            assertEquals(OfflineDownloadStatus.FAILED, manager.recordFor(film)?.status)
+            assertNull(manager.completedRecord(film.libraryKey))
+            assertTrue("manifest_source.json should be kept on missing index.m3u8 failure", File(movieDir, "manifest_source.json").isFile)
+            assertEquals("Truncated seg-0.ts must be re-fetched", 2, segAFetchCount.get())
+            assertArrayEquals(segABytes, seg0.readBytes())
+
+            // 零字节 index.m3u8 也不能标记 COMPLETED
+            m3u8.writeBytes(ByteArray(0))
+            manager.resume(film.libraryKey)
+            manager.awaitJobForTest(film.libraryKey)
+            assertEquals(OfflineDownloadStatus.FAILED, manager.recordFor(film)?.status)
+
+            // 恢复有效 index.m3u8 后正常完成（总字节 56，无需再重拉 seg-0.ts）
+            m3u8.writeBytes(m3u8Backup)
+            manager.resume(film.libraryKey)
+            manager.awaitJobForTest(film.libraryKey)
+            val completed = manager.completedRecord(film.libraryKey)
+            assertNotNull(completed)
+            assertEquals(56L, completed?.downloadedBytes)
+            assertEquals(2, segAFetchCount.get())
+        } finally {
+            resumeDir.deleteRecursively()
+        }
     }
 }

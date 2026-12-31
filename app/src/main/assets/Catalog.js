@@ -957,8 +957,21 @@
     }
 
     const ssrMedia = extractSsrMedia();
-    const recognized = !!(actors.size || tags.size || items.size || filmHeading || ssrMedia ||
-      root.querySelector("video, iframe, media-player, [data-media-player], .vds-video-layout, #player, [data-player], .plyr"));
+    const isOfflineErrorDoc = (() => {
+      if (loc.protocol === "chrome-error:") return true;
+      if (d.querySelector("#main-frame-error, .interstitial-wrapper, #error-code")) return true;
+      if (hasSiteContent || ssrMedia || actors.size || tags.size || items.size) return false;
+      const errPattern = /^(?:you are offline|offline|no internet|webpage not available|web page not available|err_[a-z0-9_]+|您已离线|未连接到互联网|无法访问此网站|网络连接已断开|网页无法打开)/i;
+      const headingText = compact(visibleText(filmHeading));
+      const docTitle = compact(d.title);
+      return errPattern.test(headingText) || errPattern.test(docTitle);
+    })();
+    const hasDetailPageChrome = !!d.querySelector('meta[property="og:title"], meta[property="og:image"], header nav, [data-video-id]');
+    const recognized = !isOfflineErrorDoc && !!(
+      actors.size || tags.size || items.size || ssrMedia ||
+      (filmHeading && (hasSiteContent || hasDetailPageChrome)) ||
+      root.querySelector("video, iframe, media-player, [data-media-player], .vds-video-layout, #player, [data-player], .plyr")
+    );
     if (!isInert && recognized && ![...items.values()].some(f => !!f.cover)) {
       const target = relatedDetails || root.lastElementChild;
       try { target?.scrollIntoView({block: "start"}); } catch {}
