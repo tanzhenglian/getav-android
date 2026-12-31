@@ -2432,4 +2432,106 @@ class StarsApiClientAndCacheTest {
             tmpDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun offlineDownload_resumeValidatesExistingSubtitleFileAndSyncsHasSubtitleFlag() = runBlocking {
+        val validVtt = "WEBVTT\n\n00:00:01.000 --> 00:00:03.000\n你好\n".toByteArray(Charsets.UTF_8)
+        val playlist = "#EXTM3U\n#EXTINF:5,\na.ts\n#EXTINF:5,\nb.ts\n#EXT-X-ENDLIST\n".toByteArray(Charsets.UTF_8)
+        val segABytes = "seg-a-ok".toByteArray(Charsets.UTF_8)
+        val segBBytes = "seg-b-ok".toByteArray(Charsets.UTF_8)
+        val subUrl = "https://getav.live/api/subtitle-proxy?id=resume-sub"
+
+        suspend fun runCase(
+            caseName: String,
+            mutatePausedSubtitle: (File) -> Unit,
+            failSubtitleOnResume: Boolean
+        ): Pair<OfflineMovieRecord, Int> {
+            val dir = Files.createTempDirectory("getav-sub-resume-$caseName").toFile()
+            val subFetches = AtomicInteger(0)
+            val segADone = AtomicBoolean(false)
+            val blockSegB = AtomicBoolean(true)
+            val failSub = AtomicBoolean(false)
+            try {
+                val manager = OfflineDownloadManager(
+                    rootDir = dir,
+                    diskCache = null,
+                    defaultUserAgentProvider = { "TestUA" },
+                    cookieProvider = { null },
+                    bytesFetcher = { url, _ ->
+                        when {
+                            url.endsWith(".m3u8") -> FetchedOfflineBytes(playlist, url)
+                            url.endsWith("a.ts") -> {
+                                segADone.set(true)
+                                FetchedOfflineBytes(segABytes, url)
+                            }
+                            url.endsWith("b.ts") -> {
+                                while (blockSegB.get()) Thread.sleep(10L)
+                                FetchedOfflineBytes(segBBytes, url)
+                            }
+                            else -> throw IOException("Unexpected $url")
+                        }
+                    },
+                    subtitleFetcher = { url, _ ->
+                        subFetches.incrementAndGet()
+                        if (failSub.get()) throw IOException("Simulated subtitle fetch failure")
+                        FetchedOfflineBytes(validVtt, url)
+                    }
+                )
+                val film = Film(url = "https://getav.live/zh/videos/$caseName", title = caseName)
+                val variant = OfflineQualityVariant("https://cdn.example.org/p.m3u8", "480p", "480p", 480, 1_100_000)
+                manager.startDownload(
+                    film = film,
+                    variant = variant,
+                    source = FilmSource(variant.url, film.url, "UA", isHls = true),
+                    subtitle = SubtitleTrack(url = subUrl, label = "AI 精校中字", lang = "zh")
+                )
+                val movieDir = File(dir, OfflineDownloadRules.folderNameFor(film.libraryKey))
+                val vttFile = File(movieDir, "subtitle.vtt")
+                var waited = 0
+                while ((!segADone.get() || !vttFile.isFile || !File(movieDir, "seg-0.ts").isFile) && waited < 2000) {
+                    delay(15L)
+                    waited += 15
+                }
+                manager.pause(film.libraryKey)
+                blockSegB.set(false)
+                manager.awaitJobForTest(film.libraryKey)
+                assertEquals(1, subFetches.get())
+
+                mutatePausedSubtitle(vttFile)
+                failSub.set(failSubtitleOnResume)
+                manager.resume(film.libraryKey)
+                manager.awaitJobForTest(film.libraryKey)
+                val completed = manager.completedRecord(film.libraryKey)
+                assertNotNull("case=$caseName must still complete video", completed)
+                if (completed!!.hasSubtitle) {
+                    assertArrayEquals("case=$caseName valid VTT expected", validVtt, vttFile.readBytes())
+                } else {
+                    assertFalse("case=$caseName invalid/missing subtitle must not leave file", vttFile.exists())
+                }
+                return completed to subFetches.get()
+            } finally {
+                dir.deleteRecursively()
+            }
+        }
+
+        // 1. 正常 VTT：复用不重拉
+        val (recValid, fetchesValid) = runCase("valid", {}, false)
+        assertTrue(recValid.hasSubtitle)
+        assertEquals(1, fetchesValid)
+
+        // 2. 空文件：重新拉取并恢复 VTT
+        val (recEmpty, fetchesEmpty) = runCase("empty", { it.writeBytes(ByteArray(0)) }, false)
+        assertTrue(recEmpty.hasSubtitle)
+        assertEquals(2, fetchesEmpty)
+
+        // 3. 损坏的非空 HTML：头部校验不通过，重新拉取并恢复有效 VTT
+        val (recHtml, fetchesHtml) = runCase("html", { it.writeBytes("<html>403 err</html>".toByteArray()) }, false)
+        assertTrue(recHtml.hasSubtitle)
+        assertEquals(2, fetchesHtml)
+
+        // 4. 缺失字幕且续传拉取失败：视频 2/2 照常完成，hasSubtitle 准确清回 false
+        val (recMissingFail, fetchesMissingFail) = runCase("missing-fail", { assertTrue(it.delete()) }, true)
+        assertFalse(recMissingFail.hasSubtitle)
+        assertEquals(2, fetchesMissingFail)
+    }
 }

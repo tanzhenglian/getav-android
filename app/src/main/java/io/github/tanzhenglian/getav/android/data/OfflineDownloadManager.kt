@@ -40,6 +40,7 @@ import kotlinx.serialization.json.Json
 import okhttp3.Request
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.FileInputStream
 import java.io.IOException
 import java.io.InputStream
 import java.net.URI
@@ -865,15 +866,16 @@ class OfflineDownloadManager internal constructor(
                 }
             }
 
-            // 2. 字幕按需落盘（优先复用在线播放已验证 VTT 字节，其次单次拉取并严格校验 WEBVTT；失败不阻断视频，但不吞取消异常）
+            // 2. 字幕按需落盘（续传时对已有文件做 WebVTT 头部校验，无效则重新拉取；按实际结果回写 hasSubtitle，失败不阻断视频）
             val subUrl = plan.subtitleUrl
             if (!subUrl.isNullOrBlank()) {
                 val vttFile = File(folderDir, "subtitle.vtt")
-                val hasVtt = if (vttFile.isFile && vttFile.length() > 0L) {
+                val hasVtt = if (isExistingValidVtt(vttFile)) {
                     true
                 } else {
                     val preloaded = preloadedSubtitles.remove(filmKey)
                     if (preloaded != null && OfflineDownloadRules.isValidWebVtt(preloaded)) {
+                        ensureEnoughStorage(preloaded.size.toLong())
                         writeAtomically(vttFile, preloaded)
                         true
                     } else {
@@ -882,23 +884,26 @@ class OfflineDownloadManager internal constructor(
                             val fetched = fetcher(subUrl, source)
                             coroutineContext.ensureActive()
                             if (OfflineDownloadRules.isValidWebVtt(fetched.data)) {
+                                ensureEnoughStorage(fetched.data.size.toLong())
                                 writeAtomically(vttFile, fetched.data)
                                 true
                             } else {
+                                if (vttFile.exists()) runCatching { vttFile.delete() }
                                 false
                             }
                         } catch (e: CancellationException) {
                             throw e
+                        } catch (e: InsufficientStorageException) {
+                            throw e
                         } catch (_: Exception) {
+                            if (vttFile.exists()) runCatching { vttFile.delete() }
                             false
                         }
                     }
                 }
-                if (hasVtt) {
-                    synchronized(stateLock) {
-                        if (activeJobs[filmKey] === myJob) {
-                            mutateLocked(filmKey) { it.copy(hasSubtitle = true) }
-                        }
+                synchronized(stateLock) {
+                    if (activeJobs[filmKey] === myJob) {
+                        mutateLocked(filmKey) { it.copy(hasSubtitle = hasVtt) }
                     }
                 }
             }
@@ -1139,6 +1144,15 @@ class OfflineDownloadManager internal constructor(
             val bytes = json.encodeToString(_records.value).toByteArray(Charsets.UTF_8)
             writeAtomically(indexFile, bytes)
         }
+    }
+
+    private fun isExistingValidVtt(vttFile: File): Boolean {
+        if (!vttFile.isFile || vttFile.length() <= 0L) return false
+        return runCatching {
+            val head = ByteArray(64)
+            val read = FileInputStream(vttFile).use { it.read(head) }
+            if (read <= 0) false else OfflineDownloadRules.isValidWebVtt(head.copyOf(read))
+        }.getOrDefault(false)
     }
 
     private fun writeAtomically(target: File, data: ByteArray) {
