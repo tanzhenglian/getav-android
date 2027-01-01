@@ -31,11 +31,9 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -513,7 +511,8 @@ fun FilmListingFilterBar(
     onSelectSort: (String) -> Unit,
     onUpdateState: (FilmListingFilterState) -> Unit,
     onOpenFilterSheet: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    filterButtonModifier: Modifier = Modifier
 ) {
     val activeCount = state.activeFilterCount(context)
     val chips = state.activeChips(context)
@@ -547,7 +546,8 @@ fun FilmListingFilterBar(
                 Spacer(modifier = Modifier.width(8.dp))
                 FilterTriggerButton(
                     activeCount = activeCount,
-                    onClick = onOpenFilterSheet
+                    onClick = onOpenFilterSheet,
+                    modifier = filterButtonModifier
                 )
             }
         }
@@ -610,8 +610,10 @@ fun SortUnderlineTab(
 ) {
     Column(
         modifier = modifier
+            .clip(RoundedCornerShape(8.dp))
+            .tvFocusHighlight(shape = RoundedCornerShape(8.dp), borderWidth = 2.dp)
             .clickable(onClick = onClick)
-            .padding(top = 6.dp),
+            .padding(horizontal = 6.dp, vertical = 6.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Text(
@@ -645,6 +647,7 @@ fun FilterTriggerButton(
         modifier = modifier
             .padding(bottom = 4.dp)
             .clip(CircleShape)
+            .tvFocusHighlight(shape = CircleShape, borderWidth = 2.dp)
             .clickable(onClick = onClick)
     ) {
         Row(
@@ -706,6 +709,7 @@ fun ActiveFilterChipsRow(
                 shape = CircleShape,
                 modifier = Modifier
                     .clip(CircleShape)
+                    .tvFocusHighlight(shape = CircleShape, borderWidth = 2.dp)
                     .clickable { onRemoveChip(chip.id) }
             ) {
                 Row(
@@ -734,6 +738,7 @@ fun ActiveFilterChipsRow(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier
                 .clip(CircleShape)
+                .tvFocusHighlight(shape = CircleShape, borderWidth = 2.dp)
                 .clickable(onClick = onClearAll)
                 .padding(horizontal = 8.dp, vertical = 4.dp)
         )
@@ -752,12 +757,10 @@ fun FilmListingFilterSheet(
     onApply: (FilmListingFilterState) -> Unit
 ) {
     var draft by remember(initialState) { mutableStateOf(initialState) }
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val activeCount = draft.activeFilterCount(context)
 
-    ModalBottomSheet(
+    TvSafeModalSheet(
         onDismissRequest = onDismiss,
-        sheetState = sheetState,
         containerColor = InkSurface,
         contentColor = Color.White
     ) {
@@ -775,7 +778,8 @@ fun FilmListingFilterSheet(
             ) {
                 TextButton(
                     onClick = { draft = draft.resetFilters() },
-                    enabled = activeCount > 0
+                    enabled = activeCount > 0,
+                    modifier = Modifier.tvFocusHighlight(shape = RoundedCornerShape(8.dp), borderWidth = 2.dp)
                 ) {
                     Text(
                         text = "重置",
@@ -790,10 +794,8 @@ fun FilmListingFilterSheet(
                     modifier = Modifier.weight(1f)
                 )
                 TextButton(
-                    onClick = {
-                        onApply(draft)
-                        onDismiss()
-                    }
+                    onClick = { onApply(draft) },
+                    modifier = Modifier.tvFocusHighlight(shape = RoundedCornerShape(8.dp), borderWidth = 2.dp)
                 ) {
                     Text("完成", color = Rose, fontWeight = FontWeight.SemiBold)
                 }
@@ -945,7 +947,9 @@ fun FilmListingFilterSheet(
                     ),
                     shape = CircleShape,
                     contentPadding = PaddingValues(vertical = 12.dp),
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .tvFocusHighlight(shape = CircleShape, borderWidth = 2.5.dp, borderColor = Color.White)
                 ) {
                     Text(
                         text = "查看结果",
@@ -988,6 +992,7 @@ fun FilterOptionPill(
         border = if (selected) BorderStroke(1.dp, Rose.copy(alpha = 0.6f)) else null,
         modifier = modifier
             .clip(RoundedCornerShape(10.dp))
+            .tvFocusHighlight(shape = RoundedCornerShape(10.dp), borderWidth = 2.dp)
             .clickable(onClick = onClick)
     ) {
         Text(

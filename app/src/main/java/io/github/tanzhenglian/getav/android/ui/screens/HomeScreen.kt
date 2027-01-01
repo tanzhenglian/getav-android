@@ -39,7 +39,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
-import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -69,6 +68,9 @@ import io.github.tanzhenglian.getav.android.model.Film
 import io.github.tanzhenglian.getav.android.ui.components.CatalogContinuationFooter
 import io.github.tanzhenglian.getav.android.ui.components.CatalogSurface
 import io.github.tanzhenglian.getav.android.ui.components.FilmTile
+import io.github.tanzhenglian.getav.android.ui.components.TvSafePullToRefreshBox
+import io.github.tanzhenglian.getav.android.ui.components.rememberIsTvDevice
+import io.github.tanzhenglian.getav.android.ui.components.tvFocusHighlight
 import io.github.tanzhenglian.getav.android.ui.theme.HomeTopTint
 import io.github.tanzhenglian.getav.android.ui.theme.Ink
 import io.github.tanzhenglian.getav.android.ui.theme.InkCard
@@ -101,6 +103,7 @@ fun HomeScreen(
     val favKeys = remember(favorites) { favorites.map { it.libraryKey }.toSet() }
 
     val coroutineScope = rememberCoroutineScope()
+    val isTv = rememberIsTvDevice()
     var lastManualRefreshMs by remember { mutableLongStateOf(0L) }
     var isPullRefreshing by remember { mutableStateOf(false) }
 
@@ -166,7 +169,10 @@ fun HomeScreen(
                     )
                 },
                 actions = {
-                    IconButton(onClick = { triggerManualRefresh() }) {
+                    IconButton(
+                        onClick = { triggerManualRefresh() },
+                        modifier = Modifier.tvFocusHighlight(shape = CircleShape, borderWidth = 2.dp)
+                    ) {
                         if (state == CatalogState.Loading || isRetrying) {
                             CircularProgressIndicator(
                                 color = Rose,
@@ -187,7 +193,7 @@ fun HomeScreen(
                 .padding(innerPadding)
         ) {
             CatalogSurface(catalog = catalog, library = library) {
-                PullToRefreshBox(
+                TvSafePullToRefreshBox(
                     isRefreshing = isPullRefreshing,
                     onRefresh = {
                         coroutineScope.launch {
@@ -204,12 +210,17 @@ fun HomeScreen(
                     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
                         val isLandscapeWide = maxWidth > maxHeight && maxWidth >= 600.dp
                         val columns = when {
+                            isTv && maxWidth >= 780.dp -> 4
                             maxWidth >= 900.dp -> 4
                             maxWidth >= 600.dp -> 3
                             else -> 2
                         }
-                        val hero = displayItems.firstOrNull()
-                        val gridItems = if (displayItems.size > 1) displayItems.drop(1) else emptyList()
+                        val hero = if (isTv) null else displayItems.firstOrNull()
+                        val gridItems = when {
+                            isTv -> displayItems
+                            displayItems.size > 1 -> displayItems.drop(1)
+                            else -> emptyList()
+                        }
 
                         LazyVerticalGrid(
                             columns = GridCells.Fixed(columns),
@@ -221,39 +232,41 @@ fun HomeScreen(
                         ) {
                             item(span = { GridItemSpan(maxLineSpan) }, key = "home_header") {
                                 Text(
-                                    text = hero?.group?.takeIf { it.isNotBlank() } ?: "大家正在看",
+                                    text = displayItems.firstOrNull()?.group?.takeIf { it.isNotBlank() } ?: "大家正在看",
                                     style = MaterialTheme.typography.headlineMedium,
                                     fontWeight = FontWeight.Bold,
                                     color = MaterialTheme.colorScheme.onBackground
                                 )
                             }
 
-                            if (hero != null) {
-                                item(span = { GridItemSpan(maxLineSpan) }, key = "hero_${hero.id}") {
-                                    Box(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        contentAlignment = Alignment.CenterStart
-                                    ) {
-                                        FilmTile(
-                                            film = hero,
-                                            featured = true,
-                                            isPreviewing = activePreviewId == hero.id,
-                                            previewsEnabled = cardPreviews,
-                                            isFavorite = hero.libraryKey in favKeys,
-                                            onOpenDetail = {
-                                                onTogglePreview(null)
-                                                onOpenDetail(it)
-                                            },
-                                            onTogglePreview = {
-                                                onTogglePreview(if (activePreviewId == hero.id) null else hero.id)
-                                            },
-                                            onToggleFavorite = { library.toggleFavorite(hero) },
-                                            modifier = if (isLandscapeWide) {
-                                                Modifier.widthIn(max = 460.dp)
-                                            } else {
-                                                Modifier.fillMaxWidth()
-                                            }
-                                        )
+                            if (displayItems.isNotEmpty()) {
+                                if (hero != null) {
+                                    item(span = { GridItemSpan(maxLineSpan) }, key = "hero_${hero.id}") {
+                                        Box(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            contentAlignment = Alignment.CenterStart
+                                        ) {
+                                            FilmTile(
+                                                film = hero,
+                                                featured = true,
+                                                isPreviewing = activePreviewId == hero.id,
+                                                previewsEnabled = cardPreviews,
+                                                isFavorite = hero.libraryKey in favKeys,
+                                                onOpenDetail = {
+                                                    onTogglePreview(null)
+                                                    onOpenDetail(it)
+                                                },
+                                                onTogglePreview = {
+                                                    onTogglePreview(if (activePreviewId == hero.id) null else hero.id)
+                                                },
+                                                onToggleFavorite = { library.toggleFavorite(hero) },
+                                                modifier = if (isLandscapeWide) {
+                                                    Modifier.widthIn(max = 460.dp)
+                                                } else {
+                                                    Modifier.fillMaxWidth()
+                                                }
+                                            )
+                                        }
                                     }
                                 }
 

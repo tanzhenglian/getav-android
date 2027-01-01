@@ -43,6 +43,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -50,6 +53,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import io.github.tanzhenglian.getav.android.data.OfficialDomain
 import io.github.tanzhenglian.getav.android.data.RawOfficialDomainEntry
 import io.github.tanzhenglian.getav.android.data.SiteRules
@@ -84,20 +89,34 @@ fun WebViewContainer(
             FrameLayout(ctx).apply {
                 clipChildren = true
                 clipToPadding = true
+                descendantFocusability = if (hideFromAccessibility) {
+                    ViewGroup.FOCUS_BLOCK_DESCENDANTS
+                } else {
+                    ViewGroup.FOCUS_AFTER_DESCENDANTS
+                }
                 importantForAccessibility = if (hideFromAccessibility) {
                     View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
                 } else {
                     View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
                 }
+                webView.isFocusable = !hideFromAccessibility
+                webView.isFocusableInTouchMode = !hideFromAccessibility
                 attachWebView(this, webView, cropRect, density)
             }
         },
         update = { container ->
+            container.descendantFocusability = if (hideFromAccessibility) {
+                ViewGroup.FOCUS_BLOCK_DESCENDANTS
+            } else {
+                ViewGroup.FOCUS_AFTER_DESCENDANTS
+            }
             container.importantForAccessibility = if (hideFromAccessibility) {
                 View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
             } else {
                 View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
             }
+            webView.isFocusable = !hideFromAccessibility
+            webView.isFocusableInTouchMode = !hideFromAccessibility
             attachWebView(container, webView, cropRect, density)
         },
         onRelease = { container ->
@@ -155,87 +174,170 @@ fun CenteredVerificationOverlay(
 ) {
     val gateRect by catalog.gateRect.collectAsState()
     val compactCrop = gateRect?.takeIf { it.width >= 160.0 && it.height >= 40.0 && it.height <= 140.0 }
+    val isTv = rememberIsTvDevice()
+    val refreshFocusRequester = remember { FocusRequester() }
+    val closeFocusRequester = remember { FocusRequester() }
 
-    BoxWithConstraints(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.62f))
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                onClick = onDismiss
-            ),
-        contentAlignment = Alignment.Center
+    // 电视端打开弹窗时，把遥控器焦点直接交给 WebView 并聚焦网页原按钮（仅聚焦并加可见外框，不自动点击）
+    LaunchedEffect(isTv, catalog, compactCrop) {
+        if (!isTv || compactCrop != null) return@LaunchedEffect
+        for (attempt in 0 until 8) {
+            delay(if (attempt == 0) 200L else 400L)
+            val webView = catalog.webView
+            webView.isFocusable = true
+            webView.isFocusableInTouchMode = true
+            webView.requestFocus()
+            val focused = catalog.evaluateJsString(AGE_GATE_FOCUS_WEB_BUTTON_SCRIPT)
+            if (focused == "1") break
+        }
+    }
+
+    // 使用独立模态 Dialog 窗口彻底隔离底层片单与导航栏的遥控器焦点，避免方向键穿透到背景影片上
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            dismissOnBackPress = true,
+            dismissOnClickOutside = true
+        )
     ) {
-        val maxCropWidth = (maxWidth.value - 24f).coerceAtLeast(280f)
-        if (compactCrop != null && compactCrop.width <= maxCropWidth) {
-            val boxWidth = max(280.0, compactCrop.width).dp
-            val boxHeight = max(62.0, compactCrop.height).dp
-            Box(
-                modifier = Modifier
-                    .size(width = boxWidth, height = boxHeight)
-                    .shadow(18.dp, RoundedCornerShape(8.dp))
-                    .clip(RoundedCornerShape(8.dp))
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        onClick = {}
-                    )
-            ) {
-                WebViewContainer(
-                    webView = catalog.webView,
-                    modifier = Modifier.fillMaxSize(),
-                    cropRect = compactCrop
-                )
-            }
-        } else {
-            val cardWidth = (maxWidth * 0.92f).coerceAtMost(480.dp)
-            val cardHeight = (maxHeight * 0.80f).coerceAtMost(640.dp)
-            Column(
-                modifier = Modifier
-                    .width(cardWidth)
-                    .height(cardHeight)
-                    .shadow(22.dp, RoundedCornerShape(18.dp))
-                    .clip(RoundedCornerShape(18.dp))
-                    .border(1.dp, SubtleBorder, RoundedCornerShape(18.dp))
-                    .background(InkSurface)
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        onClick = {}
-                    )
-            ) {
-                Row(
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.62f))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = onDismiss
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            val maxCropWidth = (maxWidth.value - 24f).coerceAtLeast(280f)
+            if (compactCrop != null && compactCrop.width <= maxCropWidth) {
+                val boxWidth = max(280.0, compactCrop.width).dp
+                val boxHeight = max(62.0, compactCrop.height).dp
+                Box(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                        .size(width = boxWidth, height = boxHeight)
+                        .shadow(18.dp, RoundedCornerShape(8.dp))
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = {}
+                        )
                 ) {
-                    Text(
-                        text = "站点访问确认",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = Color.White,
-                        modifier = Modifier.weight(1f)
+                    WebViewContainer(
+                        webView = catalog.webView,
+                        modifier = Modifier.fillMaxSize(),
+                        cropRect = compactCrop
                     )
-                    TextButton(onClick = { catalog.open(ignoreCache = true) }) {
-                        Text("刷新", color = Rose)
-                    }
-                    TextButton(onClick = onDismiss) {
-                        Text("关闭", color = Color.White.copy(alpha = 0.78f))
-                    }
                 }
-                HorizontalDivider(color = SubtleBorder)
-                WebViewContainer(
-                    webView = catalog.webView,
+            } else {
+                val cardWidth = (maxWidth * 0.92f).coerceAtMost(480.dp)
+                val cardHeight = (maxHeight * 0.80f).coerceAtMost(640.dp)
+                Column(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f)
-                )
+                        .width(cardWidth)
+                        .height(cardHeight)
+                        .shadow(22.dp, RoundedCornerShape(18.dp))
+                        .clip(RoundedCornerShape(18.dp))
+                        .border(1.dp, SubtleBorder, RoundedCornerShape(18.dp))
+                        .background(InkSurface)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = {}
+                        )
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "站点访问确认",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color.White,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(
+                            onClick = { catalog.open(ignoreCache = true) },
+                            modifier = Modifier
+                                .focusRequester(refreshFocusRequester)
+                                .focusProperties { right = closeFocusRequester }
+                                .tvFocusHighlight(shape = RoundedCornerShape(8.dp), borderWidth = 2.dp)
+                        ) {
+                            Text("刷新", color = Rose)
+                        }
+                        TextButton(
+                            onClick = onDismiss,
+                            modifier = Modifier
+                                .focusRequester(closeFocusRequester)
+                                .focusProperties { left = refreshFocusRequester }
+                                .tvFocusHighlight(shape = RoundedCornerShape(8.dp), borderWidth = 2.dp)
+                        ) {
+                            Text("关闭", color = Color.White.copy(alpha = 0.78f))
+                        }
+                    }
+                    HorizontalDivider(color = SubtleBorder)
+                    WebViewContainer(
+                        webView = catalog.webView,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f)
+                    )
+                }
             }
         }
     }
 }
+
+private const val AGE_GATE_FOCUS_WEB_BUTTON_SCRIPT = """
+(function() {
+  try {
+    var compact = function(v) { return String(v || '').replace(/\s+/g, ' ').trim(); };
+    if (document.querySelector('#challenge-stage, #challenge-running, #challenge-form, #turnstile-wrapper, iframe[src*="challenges.cloudflare.com"]')) {
+      return '0';
+    }
+    var bodyText = compact(document.body ? document.body.innerText : '');
+    if (/verify you are human|performing security verification|正在进行安全验证|正在進行安全驗證|验证您是真人|驗證您是真人/i.test(bodyText)) {
+      return '0';
+    }
+    if (!document.getElementById('__getav_tv_focus_style')) {
+      var st = document.createElement('style');
+      st.id = '__getav_tv_focus_style';
+      st.textContent = 'button:focus, a:focus, [role="button"]:focus { outline: 3px solid #38bdf8 !important; outline-offset: 3px !important; box-shadow: 0 0 0 5px rgba(56,189,248,0.45) !important; }';
+      (document.head || document.documentElement).appendChild(st);
+    }
+    var visible = function(el) {
+      if (!el) return false;
+      var r = el.getBoundingClientRect();
+      if (r.width <= 0 || r.height <= 0) return false;
+      var s = getComputedStyle(el);
+      return s.display !== 'none' && s.visibility !== 'hidden' && parseFloat(s.opacity || '1') > 0;
+    };
+    var nodes = document.querySelectorAll('button, a, [role="button"]');
+    for (var i = 0; i < nodes.length; i++) {
+      var el = nodes[i];
+      if (!visible(el)) continue;
+      var t = compact(el.innerText || el.textContent || '');
+      if (!t || t.length > 36) continue;
+      if (/离开|離開|退出|未满|未滿|leave|exit|cancel/i.test(t)) continue;
+      if (/(?:我已)?(?:年满|年滿|满|滿)\s*(?:18|21)|(?:18|21)\s*(?:岁|歲|\+)/i.test(t)) {
+        if (el.tabIndex < 0) el.tabIndex = 0;
+        el.focus();
+        return document.activeElement === el ? '1' : '0';
+      }
+    }
+    return '0';
+  } catch (e) {
+    return '0';
+  }
+})();
+"""
 
 @Composable
 fun DomainDirectoryOverlay(

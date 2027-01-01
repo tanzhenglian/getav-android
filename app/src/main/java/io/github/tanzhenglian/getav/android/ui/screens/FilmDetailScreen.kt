@@ -40,10 +40,10 @@ import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
+import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PauseCircleOutline
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.AssistChipDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -56,7 +56,6 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -71,6 +70,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
@@ -82,6 +83,8 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.media3.common.util.UnstableApi
+import io.github.tanzhenglian.getav.android.cast.DlnaDevice
+import io.github.tanzhenglian.getav.android.cast.TvCastManager
 import io.github.tanzhenglian.getav.android.data.FilmLibrary
 import io.github.tanzhenglian.getav.android.data.OfflineDownloadManager
 import io.github.tanzhenglian.getav.android.data.OfflineDownloadRules
@@ -97,7 +100,12 @@ import io.github.tanzhenglian.getav.android.ui.components.CenteredVerificationOv
 import io.github.tanzhenglian.getav.android.ui.components.FilmAccessConfirmationOverlay
 import io.github.tanzhenglian.getav.android.ui.components.FilmTile
 import io.github.tanzhenglian.getav.android.ui.components.ShimmerBox
+import io.github.tanzhenglian.getav.android.ui.components.TvDialogTextButton
+import io.github.tanzhenglian.getav.android.ui.components.TvSafeAlertDialog
+import io.github.tanzhenglian.getav.android.ui.components.TvSafePullToRefreshBox
 import io.github.tanzhenglian.getav.android.ui.components.WebViewContainer
+import io.github.tanzhenglian.getav.android.ui.components.rememberIsTvDevice
+import io.github.tanzhenglian.getav.android.ui.components.tvFocusHighlight
 import io.github.tanzhenglian.getav.android.ui.theme.Ink
 import io.github.tanzhenglian.getav.android.ui.theme.InkCard
 import io.github.tanzhenglian.getav.android.ui.theme.Rose
@@ -127,6 +135,7 @@ fun FilmDetailScreen(
     onFullscreenChange: (Boolean) -> Unit = {}
 ) {
     val context = LocalContext.current
+    val isTv = rememberIsTvDevice()
     val lifecycleOwner = LocalLifecycleOwner.current
     val coroutineScope = rememberCoroutineScope()
 
@@ -155,6 +164,10 @@ fun FilmDetailScreen(
     val offlineRecord = remember(offlineRecords, originalFilm.libraryKey) {
         offlineRecords.firstOrNull { it.id == originalFilm.libraryKey }
     }
+
+    val castManager = remember(context) { TvCastManager.getInstance(context) }
+    val castState by castManager.state.collectAsState()
+    val isCastingThisFilm = castState.isCasting && castState.activeFilmId == originalFilm.libraryKey
 
     val rate by library.playerRate.collectAsState()
     val favorites by library.favorites.collectAsState()
@@ -185,7 +198,8 @@ fun FilmDetailScreen(
         }
     }
 
-    var isFullscreen by remember { mutableStateOf(false) }
+    var isFullscreen by remember(isTv) { mutableStateOf(isTv) }
+    val fullscreenBtnFocusRequester = remember { FocusRequester() }
     var showJumpDialog by remember { mutableStateOf(false) }
     var showingDetailSite by remember { mutableStateOf(false) }
     var confirmingSite by remember { mutableStateOf(false) }
@@ -195,6 +209,8 @@ fun FilmDetailScreen(
     var showQualityPicker by remember { mutableStateOf(false) }
     var showOfflineActions by remember { mutableStateOf(false) }
     var downloadNotice by remember { mutableStateOf<String?>(null) }
+    var showCastDialog by remember { mutableStateOf(false) }
+    var castNotice by remember { mutableStateOf<String?>(null) }
 
     val latestFilm by rememberUpdatedState(film)
     val latestRate by rememberUpdatedState(rate)
@@ -235,13 +251,70 @@ fun FilmDetailScreen(
     }
 
     fun saveProgress() {
+        val currentCast = castManager.state.value
+        if (currentCast.isCasting && currentCast.activeFilmId == originalFilm.libraryKey && currentCast.positionSeconds > 0.0) {
+            val dur = maxOf(currentCast.durationSeconds, playback.timeline.value.duration)
+            library.recordWatch(latestFilm, seconds = currentCast.positionSeconds, duration = dur)
+            return
+        }
         if (!playback.hasPlayed.value) return
         val tl = playback.timeline.value
         library.recordWatch(latestFilm, seconds = tl.elapsed, duration = tl.duration)
     }
 
+    fun openCastPicker() {
+        showCastDialog = true
+        castManager.scanDevices()
+    }
+
+    fun startCastToDevice(device: DlnaDevice) {
+        val castSource = playback.activeCastSource(
+            filmId = originalFilm.libraryKey,
+            title = latestFilm.title
+        )
+        if (castSource == null) {
+            showCastDialog = false
+            castNotice = "片源仍在加载中，请稍候开始播放后再投屏。"
+            return
+        }
+        playback.pause()
+        val currentCast = castManager.state.value
+        val startSec = if (currentCast.isCasting && currentCast.activeFilmId == originalFilm.libraryKey) {
+            currentCast.positionSeconds
+        } else {
+            playback.timeline.value.elapsed
+        }
+        val knownDur = maxOf(currentCast.durationSeconds, playback.timeline.value.duration)
+        castManager.startCasting(
+            device = device,
+            source = castSource,
+            startSeconds = startSec,
+            knownDurationSeconds = knownDur
+        )
+        showCastDialog = false
+    }
+
+    fun stopCastAndSyncLocal() {
+        val currentCast = castManager.state.value
+        val wasThisFilm = currentCast.activeFilmId == originalFilm.libraryKey
+        val knownDur = maxOf(currentCast.durationSeconds, playback.timeline.value.duration)
+        val syncedSeconds = castManager.stopCasting()
+        if (wasThisFilm) {
+            if (syncedSeconds > 0.0) {
+                library.recordWatch(latestFilm, seconds = syncedSeconds, duration = knownDur)
+            }
+            playback.syncPositionFromCast(syncedSeconds, autoResume = true)
+        }
+    }
+
     FullscreenOrientationEffect(isFullscreen = isFullscreen)
     LaunchedEffect(isFullscreen) { onFullscreenChange(isFullscreen) }
+    LaunchedEffect(isTv, isFullscreen) {
+        if (isTv && !isFullscreen) {
+            delay(80L)
+            runCatching { fullscreenBtnFocusRequester.requestFocus() }
+        }
+    }
 
     BackHandler(enabled = isFullscreen) {
         isFullscreen = false
@@ -338,8 +411,16 @@ fun FilmDetailScreen(
     }
 
     LaunchedEffect(rate) { playback.setRate(rate) }
+    LaunchedEffect(isCastingThisFilm, playbackMode) {
+        if (isCastingThisFilm && playbackMode == PlaybackMode.Native) {
+            playback.pause()
+        }
+    }
     LaunchedEffect(hasPlayed) { if (hasPlayed) saveProgress() }
     LaunchedEffect((timeline.elapsed / 15.0).toInt()) { saveProgress() }
+    LaunchedEffect((castState.positionSeconds / 15.0).toInt(), isCastingThisFilm) {
+        if (isCastingThisFilm) saveProgress()
+    }
     LaunchedEffect(playbackMode) {
         if (playbackMode is PlaybackMode.Error) {
             isFullscreen = false
@@ -390,7 +471,17 @@ fun FilmDetailScreen(
                 onBack = onBack,
                 onToggleFullscreen = { isFullscreen = false },
                 onShowJump = { showJumpDialog = true },
+                jumpDialogOpen = showJumpDialog,
                 onConfirmSite = { confirmingSite = true },
+                isFavorite = isFavorite,
+                onToggleFavorite = { library.toggleFavorite(film) },
+                castState = castState,
+                onOpenCastPicker = if (isTv) null else ::openCastPicker,
+                onCastTogglePlayPause = { castManager.togglePlayPause() },
+                onCastSeek = { castManager.seekTo(it) },
+                onCastSkip = { castManager.skipBy(it) },
+                onCastAdjustVolume = { castManager.adjustVolume(it) },
+                onStopCast = ::stopCastAndSyncLocal,
                 modifier = Modifier.fillMaxSize()
             )
         } else {
@@ -413,6 +504,13 @@ fun FilmDetailScreen(
                             onToggleFullscreen = { isFullscreen = true },
                             onShowJump = { showJumpDialog = true },
                             onConfirmSite = { confirmingSite = true },
+                            castState = castState,
+                            onOpenCastPicker = if (isTv) null else ::openCastPicker,
+                            onCastTogglePlayPause = { castManager.togglePlayPause() },
+                            onCastSeek = { castManager.seekTo(it) },
+                            onCastSkip = { castManager.skipBy(it) },
+                            onCastAdjustVolume = { castManager.adjustVolume(it) },
+                            onStopCast = ::stopCastAndSyncLocal,
                             modifier = Modifier
                                 .fillMaxWidth(0.58f)
                                 .fillMaxHeight()
@@ -424,6 +522,9 @@ fun FilmDetailScreen(
                             relatedFilms = relatedFilms,
                             finishedReadingRelated = finishedReadingRelated,
                             isFavorite = isFavorite,
+                            isTv = isTv,
+                            fullscreenBtnFocusRequester = fullscreenBtnFocusRequester,
+                            onEnterFullscreen = { isFullscreen = true },
                             offlineRecord = offlineRecord,
                             availableDownloadVariants = availableDownloadVariants,
                             showQualityPicker = showQualityPicker,
@@ -506,6 +607,13 @@ fun FilmDetailScreen(
                             onToggleFullscreen = { isFullscreen = true },
                             onShowJump = { showJumpDialog = true },
                             onConfirmSite = { confirmingSite = true },
+                            castState = castState,
+                            onOpenCastPicker = if (isTv) null else ::openCastPicker,
+                            onCastTogglePlayPause = { castManager.togglePlayPause() },
+                            onCastSeek = { castManager.seekTo(it) },
+                            onCastSkip = { castManager.skipBy(it) },
+                            onCastAdjustVolume = { castManager.adjustVolume(it) },
+                            onStopCast = ::stopCastAndSyncLocal,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(playerHeight)
@@ -517,6 +625,9 @@ fun FilmDetailScreen(
                             relatedFilms = relatedFilms,
                             finishedReadingRelated = finishedReadingRelated,
                             isFavorite = isFavorite,
+                            isTv = isTv,
+                            fullscreenBtnFocusRequester = fullscreenBtnFocusRequester,
+                            onEnterFullscreen = { isFullscreen = true },
                             offlineRecord = offlineRecord,
                             availableDownloadVariants = availableDownloadVariants,
                             showQualityPicker = showQualityPicker,
@@ -626,13 +737,37 @@ fun FilmDetailScreen(
     }
 
     downloadNotice?.let { message ->
-        AlertDialog(
+        TvSafeAlertDialog(
             onDismissRequest = { downloadNotice = null },
             title = { Text("无法离线缓存") },
             text = { Text(message) },
             confirmButton = {
-                TextButton(onClick = { downloadNotice = null }) { Text("知道了") }
+                TvDialogTextButton(text = "知道了", onClick = { downloadNotice = null })
             }
+        )
+    }
+
+    castNotice?.let { message ->
+        TvSafeAlertDialog(
+            onDismissRequest = { castNotice = null },
+            title = { Text("暂时无法投屏") },
+            text = { Text(message) },
+            confirmButton = {
+                TvDialogTextButton(text = "知道了", onClick = { castNotice = null })
+            }
+        )
+    }
+
+    if (showCastDialog) {
+        TvCastDeviceDialog(
+            castState = castState,
+            onDismiss = {
+                showCastDialog = false
+                castManager.clearError()
+            },
+            onRescan = { castManager.scanDevices() },
+            onSelectDevice = ::startCastToDevice,
+            onStopCast = ::stopCastAndSyncLocal
         )
     }
 }
@@ -646,6 +781,9 @@ private fun DetailContentScroll(
     relatedFilms: List<Film>,
     finishedReadingRelated: Boolean,
     isFavorite: Boolean,
+    isTv: Boolean,
+    fullscreenBtnFocusRequester: FocusRequester,
+    onEnterFullscreen: () -> Unit,
     offlineRecord: OfflineMovieRecord?,
     availableDownloadVariants: List<OfflineQualityVariant>,
     showQualityPicker: Boolean,
@@ -673,7 +811,7 @@ private fun DetailContentScroll(
     onOpenDetail: (Film) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    PullToRefreshBox(
+    TvSafePullToRefreshBox(
         isRefreshing = isRefreshing,
         onRefresh = onRefresh,
         modifier = modifier.background(Ink)
@@ -715,118 +853,152 @@ private fun DetailContentScroll(
                                 )
                             }
                             Spacer(modifier = Modifier.weight(1f))
-                            Box {
-                                DetailOfflinePill(
-                                    record = offlineRecord,
-                                    onClick = onOfflineClick
-                                )
-                                DropdownMenu(
-                                    expanded = showQualityPicker && offlineRecord == null,
-                                    onDismissRequest = onDismissQualityPicker,
-                                    containerColor = InkCard,
+                            if (isTv) {
+                                Surface(
+                                    color = Rose.copy(alpha = 0.22f),
+                                    shape = CircleShape,
                                     modifier = Modifier
-                                        .widthIn(min = 76.dp, max = 104.dp)
-                                        .heightIn(max = 160.dp)
+                                        .clip(CircleShape)
+                                        .focusRequester(fullscreenBtnFocusRequester)
+                                        .tvFocusHighlight(shape = CircleShape, borderWidth = 2.5.dp, borderColor = Color.White)
+                                        .clickable(onClick = onEnterFullscreen)
                                 ) {
-                                    availableDownloadVariants.forEach { variant ->
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .clickable { onSelectQuality(variant) }
-                                                .padding(horizontal = 12.dp, vertical = 7.dp),
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Text(
-                                                text = variant.shortLabel,
-                                                fontSize = 13.sp,
-                                                fontWeight = FontWeight.Medium,
-                                                maxLines = 1
-                                            )
-                                        }
-                                    }
-                                }
-                                DropdownMenu(
-                                    expanded = showOfflineActions && offlineRecord != null,
-                                    onDismissRequest = onDismissOfflineActions,
-                                    containerColor = InkCard,
-                                    modifier = Modifier.widthIn(min = 104.dp, max = 132.dp)
-                                ) {
-                                    val rec = offlineRecord
-                                    if (rec?.status == OfflineDownloadStatus.DOWNLOADING) {
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .clickable(onClick = onPauseOffline)
-                                                .padding(horizontal = 12.dp, vertical = 8.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Default.Pause,
-                                                contentDescription = null,
-                                                modifier = Modifier.size(16.dp)
-                                            )
-                                            Text(
-                                                text = "暂停下载",
-                                                fontSize = 13.sp,
-                                                fontWeight = FontWeight.Medium,
-                                                maxLines = 1
-                                            )
-                                        }
-                                    } else if (rec?.status == OfflineDownloadStatus.PAUSED ||
-                                        rec?.status == OfflineDownloadStatus.FAILED
-                                    ) {
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .clickable(onClick = onResumeOffline)
-                                                .padding(horizontal = 12.dp, vertical = 8.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Default.PlayArrow,
-                                                contentDescription = null,
-                                                modifier = Modifier.size(16.dp)
-                                            )
-                                            Text(
-                                                text = "继续下载",
-                                                fontSize = 13.sp,
-                                                fontWeight = FontWeight.Medium,
-                                                maxLines = 1
-                                            )
-                                        }
-                                    }
                                     Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clickable(onClick = onDeleteOffline)
-                                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                                         verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
                                     ) {
                                         Icon(
-                                            imageVector = Icons.Default.DeleteOutline,
+                                            imageVector = Icons.Default.Fullscreen,
                                             contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.error,
+                                            tint = Rose,
                                             modifier = Modifier.size(16.dp)
                                         )
                                         Text(
-                                            text = "删除缓存",
-                                            color = MaterialTheme.colorScheme.error,
+                                            text = "全屏播放",
                                             fontSize = 13.sp,
-                                            fontWeight = FontWeight.Medium,
-                                            maxLines = 1
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = Rose
                                         )
                                     }
                                 }
+                                Spacer(modifier = Modifier.width(8.dp))
                             }
-                            Spacer(modifier = Modifier.width(8.dp))
+                            if (!isTv) {
+                                Box {
+                                    DetailOfflinePill(
+                                        record = offlineRecord,
+                                        onClick = onOfflineClick
+                                    )
+                                    DropdownMenu(
+                                        expanded = showQualityPicker && offlineRecord == null,
+                                        onDismissRequest = onDismissQualityPicker,
+                                        containerColor = InkCard,
+                                        modifier = Modifier
+                                            .widthIn(min = 76.dp, max = 104.dp)
+                                            .heightIn(max = 160.dp)
+                                    ) {
+                                        availableDownloadVariants.forEach { variant ->
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .clickable { onSelectQuality(variant) }
+                                                    .padding(horizontal = 12.dp, vertical = 7.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Text(
+                                                    text = variant.shortLabel,
+                                                    fontSize = 13.sp,
+                                                    fontWeight = FontWeight.Medium,
+                                                    maxLines = 1
+                                                )
+                                            }
+                                        }
+                                    }
+                                    DropdownMenu(
+                                        expanded = showOfflineActions && offlineRecord != null,
+                                        onDismissRequest = onDismissOfflineActions,
+                                        containerColor = InkCard,
+                                        modifier = Modifier.widthIn(min = 104.dp, max = 132.dp)
+                                    ) {
+                                        val rec = offlineRecord
+                                        if (rec?.status == OfflineDownloadStatus.DOWNLOADING) {
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .clickable(onClick = onPauseOffline)
+                                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Default.Pause,
+                                                    contentDescription = null,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                                Text(
+                                                    text = "暂停下载",
+                                                    fontSize = 13.sp,
+                                                    fontWeight = FontWeight.Medium,
+                                                    maxLines = 1
+                                                )
+                                            }
+                                        } else if (rec?.status == OfflineDownloadStatus.PAUSED ||
+                                            rec?.status == OfflineDownloadStatus.FAILED
+                                        ) {
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .clickable(onClick = onResumeOffline)
+                                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Default.PlayArrow,
+                                                    contentDescription = null,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                                Text(
+                                                    text = "继续下载",
+                                                    fontSize = 13.sp,
+                                                    fontWeight = FontWeight.Medium,
+                                                    maxLines = 1
+                                                )
+                                            }
+                                        }
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clickable(onClick = onDeleteOffline)
+                                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.DeleteOutline,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.error,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                            Text(
+                                                text = "删除缓存",
+                                                color = MaterialTheme.colorScheme.error,
+                                                fontSize = 13.sp,
+                                                fontWeight = FontWeight.Medium,
+                                                maxLines = 1
+                                            )
+                                        }
+                                    }
+                                }
+                                Spacer(modifier = Modifier.width(8.dp))
+                            }
                             Surface(
                                 color = InkCard,
                                 shape = CircleShape,
                                 modifier = Modifier
                                     .clip(CircleShape)
+                                    .tvFocusHighlight(shape = CircleShape, borderWidth = 2.dp)
                                     .clickable(onClick = onToggleFavorite)
                             ) {
                                 Row(
@@ -1030,6 +1202,7 @@ private fun DetailOfflinePill(
         shape = CircleShape,
         modifier = Modifier
             .clip(CircleShape)
+            .tvFocusHighlight(shape = CircleShape, borderWidth = 2.dp)
             .clickable(onClick = onClick)
     ) {
         Row(
@@ -1077,7 +1250,8 @@ private fun MetadataChipRow(
                     colors = AssistChipDefaults.assistChipColors(
                         containerColor = InkCard,
                         labelColor = Color.White
-                    )
+                    ),
+                    modifier = Modifier.tvFocusHighlight(shape = RoundedCornerShape(8.dp), borderWidth = 2.dp)
                 )
             }
         }

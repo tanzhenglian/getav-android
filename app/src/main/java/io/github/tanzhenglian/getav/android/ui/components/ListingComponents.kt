@@ -1,6 +1,9 @@
 package io.github.tanzhenglian.getav.android.ui.components
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -11,14 +14,16 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Tag
 import androidx.compose.material.icons.filled.WifiOff
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -42,6 +47,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
@@ -238,12 +247,26 @@ fun ListingOptionsButton(
     val hasJump = controls?.pageURL != null
     if (controls == null || (!hasSorts && !hasJump)) return
 
+    val isTv = rememberIsTvDevice()
+    val optionsButtonFocusRequester = remember { FocusRequester() }
     var menuExpanded by remember { mutableStateOf(false) }
     var showingJump by remember { mutableStateOf(false) }
+    var pendingFocusRestore by remember { mutableStateOf<FocusRequester?>(null) }
     var pageInput by remember { mutableStateOf("") }
 
+    TvModalFocusRestoreEffect(
+        pendingTarget = pendingFocusRestore,
+        isModalOpen = showingJump,
+        onConsumed = { pendingFocusRestore = null }
+    )
+
     Box {
-        IconButton(onClick = { menuExpanded = true }) {
+        IconButton(
+            onClick = { menuExpanded = true },
+            modifier = Modifier
+                .focusRequester(optionsButtonFocusRequester)
+                .tvFocusHighlight(shape = CircleShape, borderWidth = 2.dp)
+        ) {
             Icon(Icons.Default.MoreVert, contentDescription = "列表选项")
         }
         DropdownMenu(
@@ -286,6 +309,7 @@ fun ListingOptionsButton(
                     onClick = {
                         menuExpanded = false
                         pageInput = ""
+                        pendingFocusRestore = null
                         showingJump = true
                     }
                 )
@@ -297,8 +321,14 @@ fun ListingOptionsButton(
         val parsed = pageInput.trim().toIntOrNull()?.takeIf {
             it > 0 && it <= (controls.lastPage ?: Int.MAX_VALUE)
         }
-        AlertDialog(
-            onDismissRequest = { showingJump = false },
+        val dismissJumpDialog = {
+            if (isTv) {
+                pendingFocusRestore = optionsButtonFocusRequester
+            }
+            showingJump = false
+        }
+        TvSafeAlertDialog(
+            onDismissRequest = dismissJumpDialog,
             title = { Text("跳至页码") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -318,20 +348,18 @@ fun ListingOptionsButton(
                 }
             },
             confirmButton = {
-                TextButton(
+                TvDialogTextButton(
+                    text = "跳转",
                     enabled = parsed != null,
                     onClick = {
                         parsed?.let(onJump)
+                        pendingFocusRestore = null
                         showingJump = false
                     }
-                ) {
-                    Text("跳转")
-                }
+                )
             },
             dismissButton = {
-                TextButton(onClick = { showingJump = false }) {
-                    Text("取消")
-                }
+                TvDialogTextButton(text = "取消", onClick = dismissJumpDialog)
             }
         )
     }
@@ -363,6 +391,7 @@ fun LoadErrorView(
     onRetry: () -> Unit,
     onVerifySite: (() -> Unit)? = null
 ) {
+    val isTv = rememberIsTvDevice()
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -390,27 +419,82 @@ fun LoadErrorView(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center
             )
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
                 if (onVerifySite != null) {
-                    OutlinedButton(onClick = onRetry) {
-                        Text("重新载入")
+                    if (isTv) {
+                        TvRetryButton(onClick = onRetry)
+                    } else {
+                        OutlinedButton(
+                            onClick = onRetry,
+                            modifier = Modifier.tvFocusHighlight(shape = CircleShape, borderWidth = 2.dp)
+                        ) {
+                            Text("重新载入")
+                        }
                     }
                     Button(
                         onClick = onVerifySite,
-                        colors = ButtonDefaults.buttonColors(containerColor = Rose, contentColor = Color(0xFF2A0014))
+                        colors = ButtonDefaults.buttonColors(containerColor = Rose, contentColor = Color(0xFF2A0014)),
+                        modifier = Modifier.tvFocusHighlight(shape = CircleShape, borderWidth = 2.5.dp, borderColor = Color.White)
                     ) {
                         Text("站点验证")
                     }
+                } else if (isTv) {
+                    TvRetryButton(onClick = onRetry)
                 } else {
                     Button(
                         onClick = onRetry,
-                        colors = ButtonDefaults.buttonColors(containerColor = Rose, contentColor = Color(0xFF2A0014))
+                        colors = ButtonDefaults.buttonColors(containerColor = Rose, contentColor = Color(0xFF2A0014)),
+                        modifier = Modifier.tvFocusHighlight(shape = CircleShape, borderWidth = 2.5.dp, borderColor = Color.White)
                     ) {
                         Text("重新载入")
                     }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun TvRetryButton(onClick: () -> Unit) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val interactionFocused by interactionSource.collectIsFocusedAsState()
+    var eventFocused by remember { mutableStateOf(false) }
+    val focused = interactionFocused || eventFocused
+    val shape = RoundedCornerShape(10.dp)
+    val bgColor = if (focused) Color(0xFF2563EB) else Color(0xFF2B2835)
+
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = Modifier
+            .clip(shape)
+            .background(bgColor, shape)
+            .onFocusChanged { state ->
+                val next = state.isFocused || state.hasFocus
+                if (eventFocused != next) eventFocused = next
+            }
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onClick
+            )
+            .padding(horizontal = 18.dp, vertical = 10.dp)
+    ) {
+        Icon(
+            imageVector = Icons.Default.Refresh,
+            contentDescription = null,
+            tint = Color.White,
+            modifier = Modifier.size(18.dp)
+        )
+        Text(
+            text = "重新载入",
+            color = Color.White,
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = if (focused) FontWeight.SemiBold else FontWeight.Medium
+        )
     }
 }
 
@@ -455,7 +539,8 @@ fun EmptyStateView(
                 Spacer(modifier = Modifier.height(4.dp))
                 Button(
                     onClick = onAction,
-                    colors = ButtonDefaults.buttonColors(containerColor = Rose, contentColor = Color(0xFF2A0014))
+                    colors = ButtonDefaults.buttonColors(containerColor = Rose, contentColor = Color(0xFF2A0014)),
+                    modifier = Modifier.tvFocusHighlight(shape = CircleShape, borderWidth = 2.5.dp, borderColor = Color.White)
                 ) {
                     Text(actionLabel)
                 }

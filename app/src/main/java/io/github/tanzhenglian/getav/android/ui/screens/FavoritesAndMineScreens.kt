@@ -38,7 +38,6 @@ import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.PauseCircle
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -69,6 +68,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
@@ -101,6 +102,11 @@ import io.github.tanzhenglian.getav.android.model.SearchScript
 import io.github.tanzhenglian.getav.android.ui.components.DomainDirectoryOverlay
 import io.github.tanzhenglian.getav.android.ui.components.EmptyStateView
 import io.github.tanzhenglian.getav.android.ui.components.FilmTile
+import io.github.tanzhenglian.getav.android.ui.components.TvDialogTextButton
+import io.github.tanzhenglian.getav.android.ui.components.TvModalFocusRestoreEffect
+import io.github.tanzhenglian.getav.android.ui.components.TvSafeAlertDialog
+import io.github.tanzhenglian.getav.android.ui.components.rememberIsTvDevice
+import io.github.tanzhenglian.getav.android.ui.components.tvFocusHighlight
 import io.github.tanzhenglian.getav.android.ui.theme.Ink
 import io.github.tanzhenglian.getav.android.ui.theme.InkCard
 import io.github.tanzhenglian.getav.android.ui.theme.Rose
@@ -198,7 +204,13 @@ fun MineScreen(
     onOpenDetail: (Film) -> Unit
 ) {
     val context = LocalContext.current
+    val isTv = rememberIsTvDevice()
     val coroutineScope = rememberCoroutineScope()
+    val rateFocusRequester = remember { FocusRequester() }
+    val scriptFocusRequester = remember { FocusRequester() }
+    val clearCacheFocusRequester = remember { FocusRequester() }
+    val clearVideoCacheFocusRequester = remember { FocusRequester() }
+    val clearHistoryFocusRequester = remember { FocusRequester() }
     val offlineDownloads = remember(context) { OfflineDownloadManager.getInstance(context) }
     val offlineRecords by offlineDownloads.records.collectAsState()
     val offlineRecordByKey = remember(offlineRecords) { offlineRecords.associateBy { it.id } }
@@ -217,6 +229,7 @@ fun MineScreen(
     var confirmClearHistory by remember { mutableStateOf(false) }
     var confirmClearCache by remember { mutableStateOf(false) }
     var confirmClearVideoCache by remember { mutableStateOf(false) }
+    var pendingFocusRestore by remember { mutableStateOf<FocusRequester?>(null) }
     var resolvingHistoryFilmKey by remember { mutableStateOf<String?>(null) }
     var pendingHistoryDownload by remember { mutableStateOf<PendingHistoryOfflineDownload?>(null) }
     var historyDownloadNotice by remember { mutableStateOf<String?>(null) }
@@ -228,6 +241,29 @@ fun MineScreen(
         cacheBytes = coverSize
         videoCacheBytes = videoSize
     }
+
+    val hasAnyMineDialog = showRatePicker || showScriptPicker || confirmClearHistory ||
+        confirmClearCache || confirmClearVideoCache
+
+    fun scheduleFocusRestore(target: FocusRequester) {
+        if (isTv) {
+            pendingFocusRestore = target
+        }
+    }
+
+    TvModalFocusRestoreEffect(
+        pendingTarget = pendingFocusRestore,
+        isModalOpen = hasAnyMineDialog,
+        canFocusTarget = { target ->
+            when (target) {
+                clearCacheFocusRequester -> cacheBytes > 0L
+                clearVideoCacheFocusRequester -> videoCacheBytes > 0L
+                clearHistoryFocusRequester -> history.isNotEmpty()
+                else -> true
+            }
+        },
+        onConsumed = { pendingFocusRestore = null }
+    )
 
     val formattedCache = remember(cacheBytes) {
         Formatter.formatFileSize(context, cacheBytes)
@@ -314,21 +350,23 @@ fun MineScreen(
                 }
             }
 
-            item(key = "sec_browse") {
-                MineSectionHeader("浏览偏好")
-                MineCard {
-                    MineSwitchRow(
-                        label = "显示卡片预览按钮",
-                        checked = cardPreviews,
-                        onCheckedChange = { library.setCardPreviews(it) }
+            if (!isTv) {
+                item(key = "sec_browse") {
+                    MineSectionHeader("浏览偏好")
+                    MineCard {
+                        MineSwitchRow(
+                            label = "显示卡片预览按钮",
+                            checked = cardPreviews,
+                            onCheckedChange = { library.setCardPreviews(it) }
+                        )
+                    }
+                    Text(
+                        text = "轻点卡片直接进入详情；开启后可在封面右上角点击独立按钮静音预览。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 6.dp, start = 4.dp, end = 4.dp)
                     )
                 }
-                Text(
-                    text = "轻点卡片直接进入详情；开启后可在封面右上角点击独立按钮静音预览。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(top = 6.dp, start = 4.dp, end = 4.dp)
-                )
             }
 
             item(key = "sec_playback") {
@@ -337,7 +375,11 @@ fun MineScreen(
                     MineNavRow(
                         label = "默认倍速",
                         value = PlayerPreferences.rateLabel(rate),
-                        onClick = { showRatePicker = true }
+                        onClick = {
+                            pendingFocusRestore = null
+                            showRatePicker = true
+                        },
+                        modifier = Modifier.focusRequester(rateFocusRequester)
                     )
                     HorizontalDivider(color = SubtleBorder, modifier = Modifier.padding(horizontal = 14.dp))
                     MineSwitchRow(
@@ -354,19 +396,25 @@ fun MineScreen(
                     MineNavRow(
                         label = "搜索用字",
                         value = searchScript.title,
-                        onClick = { showScriptPicker = true }
+                        onClick = {
+                            pendingFocusRestore = null
+                            showScriptPicker = true
+                        },
+                        modifier = Modifier.focusRequester(scriptFocusRequester)
                     )
                 }
             }
 
-            item(key = "sec_offline") {
-                MineSectionHeader("离线缓存")
-                MineCard {
-                    MineNavRow(
-                        label = "已缓存影片",
-                        value = formattedOfflineSummary,
-                        onClick = onOpenOfflineDownloads
-                    )
+            if (!isTv) {
+                item(key = "sec_offline") {
+                    MineSectionHeader("离线缓存")
+                    MineCard {
+                        MineNavRow(
+                            label = "已缓存影片",
+                            value = formattedOfflineSummary,
+                            onClick = onOpenOfflineDownloads
+                        )
+                    }
                 }
             }
 
@@ -404,7 +452,12 @@ fun MineScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable(enabled = cacheBytes > 0L) { confirmClearCache = true }
+                            .focusRequester(clearCacheFocusRequester)
+                            .tvFocusHighlight(shape = RoundedCornerShape(10.dp))
+                            .clickable(enabled = cacheBytes > 0L) {
+                                pendingFocusRestore = null
+                                confirmClearCache = true
+                            }
                             .padding(horizontal = 14.dp, vertical = 14.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -418,7 +471,12 @@ fun MineScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable(enabled = videoCacheBytes > 0L) { confirmClearVideoCache = true }
+                            .focusRequester(clearVideoCacheFocusRequester)
+                            .tvFocusHighlight(shape = RoundedCornerShape(10.dp))
+                            .clickable(enabled = videoCacheBytes > 0L) {
+                                pendingFocusRestore = null
+                                confirmClearVideoCache = true
+                            }
                             .padding(horizontal = 14.dp, vertical = 14.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -473,7 +531,15 @@ fun MineScreen(
                             text = "清空",
                             style = MaterialTheme.typography.labelLarge,
                             color = Rose,
-                            modifier = Modifier.clickable { confirmClearHistory = true }
+                            modifier = Modifier
+                                .focusRequester(clearHistoryFocusRequester)
+                                .clip(RoundedCornerShape(6.dp))
+                                .tvFocusHighlight(shape = RoundedCornerShape(6.dp), borderWidth = 2.dp)
+                                .clickable {
+                                    pendingFocusRestore = null
+                                    confirmClearHistory = true
+                                }
+                                .padding(horizontal = 6.dp, vertical = 2.dp)
                         )
                     }
                 }
@@ -496,8 +562,9 @@ fun MineScreen(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .tvFocusHighlight(shape = RoundedCornerShape(10.dp))
                                     .clickable { onOpenDetail(entry.film) }
-                                    .padding(start = 14.dp, end = 6.dp, top = 10.dp, bottom = 10.dp),
+                                    .padding(start = 14.dp, end = if (isTv) 14.dp else 6.dp, top = 10.dp, bottom = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
@@ -521,11 +588,12 @@ fun MineScreen(
                                             fontFamily = FontFamily.Monospace,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
-                                        if (rec != null) {
+                                        if (!isTv && rec != null) {
                                             HistoryOfflineBadge(record = rec)
                                         }
                                     }
                                 }
+                                if (!isTv) {
                                 Box {
                                     HistoryOfflineAction(
                                         record = rec,
@@ -580,6 +648,7 @@ fun MineScreen(
                                         }
                                     }
                                 }
+                                }
                             }
                         }
                     }
@@ -589,8 +658,12 @@ fun MineScreen(
     }
 
     if (showRatePicker) {
-        AlertDialog(
-            onDismissRequest = { showRatePicker = false },
+        val dismissRatePicker = {
+            scheduleFocusRestore(rateFocusRequester)
+            showRatePicker = false
+        }
+        TvSafeAlertDialog(
+            onDismissRequest = dismissRatePicker,
             title = { Text("默认倍速") },
             text = {
                 Column {
@@ -598,19 +671,18 @@ fun MineScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .tvFocusHighlight(shape = RoundedCornerShape(10.dp))
                                 .clickable {
+                                    pendingFocusRestore = null
                                     library.setPlayerRate(option)
                                     showRatePicker = false
                                 }
-                                .padding(vertical = 8.dp),
+                                .padding(horizontal = 6.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             RadioButton(
                                 selected = option == rate,
-                                onClick = {
-                                    library.setPlayerRate(option)
-                                    showRatePicker = false
-                                },
+                                onClick = null,
                                 colors = RadioButtonDefaults.colors(selectedColor = Rose)
                             )
                             Spacer(modifier = Modifier.width(8.dp))
@@ -620,14 +692,18 @@ fun MineScreen(
                 }
             },
             confirmButton = {
-                TextButton(onClick = { showRatePicker = false }) { Text("关闭") }
+                TvDialogTextButton(text = "关闭", onClick = dismissRatePicker)
             }
         )
     }
 
     if (showScriptPicker) {
-        AlertDialog(
-            onDismissRequest = { showScriptPicker = false },
+        val dismissScriptPicker = {
+            scheduleFocusRestore(scriptFocusRequester)
+            showScriptPicker = false
+        }
+        TvSafeAlertDialog(
+            onDismissRequest = dismissScriptPicker,
             title = { Text("搜索用字") },
             text = {
                 Column {
@@ -635,19 +711,18 @@ fun MineScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .tvFocusHighlight(shape = RoundedCornerShape(10.dp))
                                 .clickable {
+                                    pendingFocusRestore = null
                                     library.setSearchScript(mode)
                                     showScriptPicker = false
                                 }
-                                .padding(vertical = 8.dp),
+                                .padding(horizontal = 6.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             RadioButton(
                                 selected = mode == searchScript,
-                                onClick = {
-                                    library.setSearchScript(mode)
-                                    showScriptPicker = false
-                                },
+                                onClick = null,
                                 colors = RadioButtonDefaults.colors(selectedColor = Rose)
                             )
                             Spacer(modifier = Modifier.width(8.dp))
@@ -657,86 +732,107 @@ fun MineScreen(
                 }
             },
             confirmButton = {
-                TextButton(onClick = { showScriptPicker = false }) { Text("关闭") }
+                TvDialogTextButton(text = "关闭", onClick = dismissScriptPicker)
             }
         )
     }
 
     if (confirmClearHistory) {
-        AlertDialog(
-            onDismissRequest = { confirmClearHistory = false },
+        val dismissClearHistoryDialog = {
+            scheduleFocusRestore(clearHistoryFocusRequester)
+            confirmClearHistory = false
+        }
+        TvSafeAlertDialog(
+            onDismissRequest = dismissClearHistoryDialog,
             title = { Text("清空本机观看记录？") },
             text = { Text("仅清空本机观看记录，不会影响收藏内容。") },
             confirmButton = {
-                TextButton(onClick = {
-                    library.clearHistory()
-                    confirmClearHistory = false
-                }) {
-                    Text("清空观看记录", color = MaterialTheme.colorScheme.error)
-                }
+                TvDialogTextButton(
+                    text = "清空观看记录",
+                    isDestructive = true,
+                    onClick = {
+                        pendingFocusRestore = null
+                        library.clearHistory()
+                        confirmClearHistory = false
+                    }
+                )
             },
             dismissButton = {
-                TextButton(onClick = { confirmClearHistory = false }) { Text("取消") }
+                TvDialogTextButton(text = "取消", onClick = dismissClearHistoryDialog)
             }
         )
     }
 
     if (confirmClearCache) {
-        AlertDialog(
-            onDismissRequest = { confirmClearCache = false },
+        val dismissClearCacheDialog = {
+            scheduleFocusRestore(clearCacheFocusRequester)
+            confirmClearCache = false
+        }
+        TvSafeAlertDialog(
+            onDismissRequest = dismissClearCacheDialog,
             title = { Text("清理图片与首页缓存？") },
             text = { Text("仅清理封面图片与首页缓存，不会影响收藏、观看记录和已保存的离线影片。") },
             confirmButton = {
-                TextButton(onClick = {
-                    confirmClearCache = false
-                    coroutineScope.launch {
-                        cacheBytes = withContext(Dispatchers.IO) {
-                            CoverCache.clearAllCaches()
-                            CoverCache.cacheSizeBytes()
+                TvDialogTextButton(
+                    text = "清理图片缓存",
+                    isDestructive = true,
+                    onClick = {
+                        pendingFocusRestore = null
+                        confirmClearCache = false
+                        coroutineScope.launch {
+                            cacheBytes = withContext(Dispatchers.IO) {
+                                CoverCache.clearAllCaches()
+                                CoverCache.cacheSizeBytes()
+                            }
                         }
                     }
-                }) {
-                    Text("清理图片缓存", color = MaterialTheme.colorScheme.error)
-                }
+                )
             },
             dismissButton = {
-                TextButton(onClick = { confirmClearCache = false }) { Text("取消") }
+                TvDialogTextButton(text = "取消", onClick = dismissClearCacheDialog)
             }
         )
     }
 
     if (confirmClearVideoCache) {
-        AlertDialog(
-            onDismissRequest = { confirmClearVideoCache = false },
+        val dismissClearVideoCacheDialog = {
+            scheduleFocusRestore(clearVideoCacheFocusRequester)
+            confirmClearVideoCache = false
+        }
+        TvSafeAlertDialog(
+            onDismissRequest = dismissClearVideoCacheDialog,
             title = { Text("清理本地视频缓存？") },
             text = { Text("将清空临时播放缓存的视频分片，下次在线播放需重新加载；不会影响收藏、观看记录和已保存的离线影片。") },
             confirmButton = {
-                TextButton(onClick = {
-                    confirmClearVideoCache = false
-                    coroutineScope.launch {
-                        videoCacheBytes = withContext(Dispatchers.IO) {
-                            val disk = VideoDiskCache.getInstance(context)
-                            disk.clearAll()
-                            disk.totalSizeBytes()
+                TvDialogTextButton(
+                    text = "清理视频缓存",
+                    isDestructive = true,
+                    onClick = {
+                        pendingFocusRestore = null
+                        confirmClearVideoCache = false
+                        coroutineScope.launch {
+                            videoCacheBytes = withContext(Dispatchers.IO) {
+                                val disk = VideoDiskCache.getInstance(context)
+                                disk.clearAll()
+                                disk.totalSizeBytes()
+                            }
                         }
                     }
-                }) {
-                    Text("清理视频缓存", color = MaterialTheme.colorScheme.error)
-                }
+                )
             },
             dismissButton = {
-                TextButton(onClick = { confirmClearVideoCache = false }) { Text("取消") }
+                TvDialogTextButton(text = "取消", onClick = dismissClearVideoCacheDialog)
             }
         )
     }
 
     historyDownloadNotice?.let { notice ->
-        AlertDialog(
+        TvSafeAlertDialog(
             onDismissRequest = { historyDownloadNotice = null },
             title = { Text("无法离线缓存") },
             text = { Text(notice) },
             confirmButton = {
-                TextButton(onClick = { historyDownloadNotice = null }) { Text("知道了") }
+                TvDialogTextButton(text = "知道了", onClick = { historyDownloadNotice = null })
             }
         )
     }
@@ -846,10 +942,16 @@ private fun MineCard(content: @Composable () -> Unit) {
 }
 
 @Composable
-private fun MineNavRow(label: String, value: String, onClick: () -> Unit) {
+private fun MineNavRow(
+    label: String,
+    value: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
     Row(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
+            .tvFocusHighlight(shape = RoundedCornerShape(10.dp))
             .clickable(onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -881,6 +983,7 @@ private fun MineSwitchRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .tvFocusHighlight(shape = RoundedCornerShape(10.dp))
             .clickable { onCheckedChange(!checked) }
             .padding(horizontal = 14.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -897,6 +1000,7 @@ private fun MineSwitchRow(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun DomainSettingsScreen(onBack: () -> Unit) {
+    val isTv = rememberIsTvDevice()
     val activeHost by Site.activeHostFlow.collectAsState()
     val selectionMode by Site.selectionModeFlow.collectAsState()
     val officialDomains by Site.officialDomainsFlow.collectAsState()
@@ -905,13 +1009,23 @@ fun DomainSettingsScreen(onBack: () -> Unit) {
     val isProbing by DomainAutoSelector.isProbing.collectAsState()
     val probeNotice by DomainAutoSelector.notice.collectAsState()
     val scope = rememberCoroutineScope()
+    val topAddFocusRequester = remember { FocusRequester() }
+    val bottomAddFocusRequester = remember { FocusRequester() }
 
     var showingAdd by remember { mutableStateOf(false) }
+    var addDialogFocusTarget by remember { mutableStateOf<FocusRequester?>(null) }
+    var pendingFocusRestore by remember { mutableStateOf<FocusRequester?>(null) }
     var showingDirectory by remember { mutableStateOf(false) }
     var isRefreshingDirectory by remember { mutableStateOf(false) }
     var domainInput by remember { mutableStateOf("") }
     var statusMessage by remember { mutableStateOf<String?>(null) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
+
+    TvModalFocusRestoreEffect(
+        pendingTarget = pendingFocusRestore,
+        isModalOpen = showingAdd,
+        onConsumed = { pendingFocusRestore = null }
+    )
 
     fun refreshOfficialAddresses() {
         if (isRefreshingDirectory) return
@@ -960,11 +1074,16 @@ fun DomainSettingsScreen(onBack: () -> Unit) {
                 },
                 title = { Text("站点域名", fontWeight = FontWeight.SemiBold) },
                 actions = {
-                    IconButton(onClick = {
-                        errorMessage = null
-                        domainInput = ""
-                        showingAdd = true
-                    }) {
+                    IconButton(
+                        onClick = {
+                            errorMessage = null
+                            domainInput = ""
+                            pendingFocusRestore = null
+                            addDialogFocusTarget = topAddFocusRequester
+                            showingAdd = true
+                        },
+                        modifier = Modifier.focusRequester(topAddFocusRequester)
+                    ) {
                         Icon(Icons.Default.Add, contentDescription = "添加自定义地址")
                     }
                 }
@@ -1113,6 +1232,7 @@ fun DomainSettingsScreen(onBack: () -> Unit) {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .tvFocusHighlight(shape = RoundedCornerShape(10.dp))
                                     .clickable {
                                         DomainAutoSelector.selectManual(domain.host)
                                         errorMessage = null
@@ -1201,6 +1321,7 @@ fun DomainSettingsScreen(onBack: () -> Unit) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .tvFocusHighlight(shape = RoundedCornerShape(10.dp))
                                 .clickable {
                                     DomainAutoSelector.selectManual(host)
                                     errorMessage = null
@@ -1266,9 +1387,12 @@ fun DomainSettingsScreen(onBack: () -> Unit) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .focusRequester(bottomAddFocusRequester)
                             .clickable {
                                 errorMessage = null
                                 domainInput = ""
+                                pendingFocusRestore = null
+                                addDialogFocusTarget = bottomAddFocusRequester
                                 showingAdd = true
                             }
                             .padding(horizontal = 14.dp, vertical = 14.dp),
@@ -1315,8 +1439,15 @@ fun DomainSettingsScreen(onBack: () -> Unit) {
     }
 
     if (showingAdd) {
-        AlertDialog(
-            onDismissRequest = { showingAdd = false },
+        val dismissAddDialog = {
+            if (isTv) {
+                pendingFocusRestore = addDialogFocusTarget
+            }
+            addDialogFocusTarget = null
+            showingAdd = false
+        }
+        TvSafeAlertDialog(
+            onDismissRequest = dismissAddDialog,
             title = { Text("添加自定义地址") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1334,27 +1465,30 @@ fun DomainSettingsScreen(onBack: () -> Unit) {
                 }
             },
             confirmButton = {
-                TextButton(onClick = {
-                    when (val res = Site.addCustom(domainInput)) {
-                        is DomainAddResult.Added -> {
-                            domainInput = ""
-                            errorMessage = null
-                            statusMessage = "已添加自定义地址 ${res.host}（点击可手动切换）"
+                TvDialogTextButton(
+                    text = "添加",
+                    onClick = {
+                        when (val res = Site.addCustom(domainInput)) {
+                            is DomainAddResult.Added -> {
+                                domainInput = ""
+                                errorMessage = null
+                                statusMessage = "已添加自定义地址 ${res.host}（点击可手动切换）"
+                            }
+                            is DomainAddResult.Duplicate -> {
+                                errorMessage = "自定义地址「${res.host}」已在列表中。"
+                            }
+                            DomainAddResult.Invalid -> {
+                                errorMessage = "请输入有效的域名，例如 getav.live。"
+                            }
                         }
-                        is DomainAddResult.Duplicate -> {
-                            errorMessage = "自定义地址「${res.host}」已在列表中。"
-                        }
-                        DomainAddResult.Invalid -> {
-                            errorMessage = "请输入有效的域名，例如 getav.live。"
-                        }
+                        pendingFocusRestore = null
+                        addDialogFocusTarget = null
+                        showingAdd = false
                     }
-                    showingAdd = false
-                }) {
-                    Text("添加")
-                }
+                )
             },
             dismissButton = {
-                TextButton(onClick = { showingAdd = false }) { Text("取消") }
+                TvDialogTextButton(text = "取消", onClick = dismissAddDialog)
             }
         )
     }

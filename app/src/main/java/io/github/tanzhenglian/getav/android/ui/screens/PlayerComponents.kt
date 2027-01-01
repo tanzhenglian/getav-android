@@ -2,6 +2,7 @@ package io.github.tanzhenglian.getav.android.ui.screens
 
 import android.app.Activity
 import android.content.pm.ActivityInfo
+import android.view.KeyEvent
 import android.view.ViewGroup
 import androidx.activity.compose.BackHandler
 import androidx.annotation.OptIn
@@ -10,6 +11,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -32,6 +34,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Cast
+import androidx.compose.material.icons.filled.CastConnected
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.FastForward
 import androidx.compose.material.icons.filled.Forward10
@@ -45,7 +49,6 @@ import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material.icons.filled.Replay10
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Speed
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -67,6 +70,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -75,8 +79,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
@@ -93,10 +104,17 @@ import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
+import io.github.tanzhenglian.getav.android.cast.TvCastState
 import io.github.tanzhenglian.getav.android.model.Film
 import io.github.tanzhenglian.getav.android.model.PlayerPreferences
 import io.github.tanzhenglian.getav.android.ui.components.CoverImage
+import io.github.tanzhenglian.getav.android.ui.components.TvDialogTextButton
+import io.github.tanzhenglian.getav.android.ui.components.TvPlayerRemoteAction
+import io.github.tanzhenglian.getav.android.ui.components.TvSafeAlertDialog
+import io.github.tanzhenglian.getav.android.ui.components.TvRemoteKeyDecisions
 import io.github.tanzhenglian.getav.android.ui.components.WebViewContainer
+import io.github.tanzhenglian.getav.android.ui.components.rememberIsTvDevice
+import io.github.tanzhenglian.getav.android.ui.components.tvFocusHighlight
 import io.github.tanzhenglian.getav.android.ui.theme.InkCard
 import io.github.tanzhenglian.getav.android.ui.theme.Rose
 import io.github.tanzhenglian.getav.android.web.MediaPlaybackSession
@@ -159,7 +177,17 @@ fun InlinePlayerStage(
     onBack: () -> Unit,
     onToggleFullscreen: () -> Unit,
     onShowJump: () -> Unit,
+    jumpDialogOpen: Boolean = false,
     onConfirmSite: () -> Unit,
+    isFavorite: Boolean = false,
+    onToggleFavorite: (() -> Unit)? = null,
+    castState: TvCastState = TvCastState(),
+    onOpenCastPicker: (() -> Unit)? = null,
+    onCastTogglePlayPause: () -> Unit = {},
+    onCastSeek: (Double) -> Unit = {},
+    onCastSkip: (Int) -> Unit = {},
+    onCastAdjustVolume: (Int) -> Unit = {},
+    onStopCast: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val mode by session.mode.collectAsState()
@@ -176,7 +204,14 @@ fun InlinePlayerStage(
     val hasWebView by session.hasWebViewFlow.collectAsState()
 
     val coroutineScope = rememberCoroutineScope()
-    var controlsVisible by remember { mutableStateOf(true) }
+    val isTv = rememberIsTvDevice()
+    val isTvMinimalFullscreen = isTv && isFullscreen
+    val playerFocusRequester = remember { FocusRequester() }
+    val tvOverlayPlayFocusRequester = remember { FocusRequester() }
+    var playerSelfFocused by remember { mutableStateOf(false) }
+    var playerChildFocused by remember { mutableStateOf(false) }
+    var lastRemoteSkipMs by remember { mutableLongStateOf(0L) }
+    var controlsVisible by remember { mutableStateOf(!isTvMinimalFullscreen) }
     var hideJob by remember { mutableStateOf<Job?>(null) }
     var scrubValue by remember { mutableStateOf<Double?>(null) }
     var skipFeedbackDelta by remember { mutableStateOf<Int?>(null) }
@@ -185,15 +220,19 @@ fun InlinePlayerStage(
     var optionsMenuOpen by remember { mutableStateOf(false) }
     var speedMenuOpen by remember { mutableStateOf(false) }
     var qualityMenuOpen by remember { mutableStateOf(false) }
+    var wasJumpDialogOpen by remember { mutableStateOf(false) }
 
     val qualityBadgeLabel = remember(activeVideoHeight, selectedQuality) {
         VideoQualityRules.shortBadgeLabel(activeVideoHeight, selectedQuality)
     }
 
+    val isCastingThisFilm = castState.isCasting && castState.activeFilmId == film.libraryKey
     val canSeek = mode == PlaybackMode.Native && timeline.canSeek
     // 播放中途自动缓冲时不强制弹出控栏误显“暂停态”，仅在用户暂停、播完、首帧加载或手动点击时常显控栏
-    val showOverlay = controlsVisible || (!playing && !buffering) || mode != PlaybackMode.Native ||
-        scrubValue != null || optionsMenuOpen || speedMenuOpen || qualityMenuOpen
+    val showOverlay = !isCastingThisFilm && (
+        controlsVisible || (!playing && !buffering) || mode != PlaybackMode.Native ||
+            scrubValue != null || optionsMenuOpen || speedMenuOpen || qualityMenuOpen
+        )
 
     fun cancelAutoHide() {
         hideJob?.cancel()
@@ -202,7 +241,9 @@ fun InlinePlayerStage(
 
     fun scheduleAutoHide() {
         cancelAutoHide()
-        if ((!playing && !buffering) || mode != PlaybackMode.Native || scrubValue != null) return
+        if ((!playing && !buffering) || mode != PlaybackMode.Native || scrubValue != null ||
+            (isTvMinimalFullscreen && jumpDialogOpen)
+        ) return
         hideJob = coroutineScope.launch {
             delay(3500L)
             if ((playing || buffering) && scrubValue == null) {
@@ -218,7 +259,7 @@ fun InlinePlayerStage(
             skipFeedbackDelta = delta
             skipFeedbackJob?.cancel()
             skipFeedbackJob = coroutineScope.launch {
-                delay(750L)
+                delay(if (isTv) 1150L else 750L)
                 skipFeedbackDelta = null
             }
         }
@@ -234,6 +275,39 @@ fun InlinePlayerStage(
         }
     }
 
+    LaunchedEffect(isTvMinimalFullscreen, jumpDialogOpen, mode) {
+        if (!isTvMinimalFullscreen || mode != PlaybackMode.Native) {
+            wasJumpDialogOpen = jumpDialogOpen
+            return@LaunchedEffect
+        }
+        if (jumpDialogOpen) {
+            wasJumpDialogOpen = true
+            cancelAutoHide()
+        } else if (wasJumpDialogOpen) {
+            wasJumpDialogOpen = false
+            if (controlsVisible && !optionsMenuOpen && !speedMenuOpen && !qualityMenuOpen) {
+                scheduleAutoHide()
+            }
+        }
+    }
+
+    LaunchedEffect(isTv, isFullscreen, showOverlay, mode) {
+        if (!isTv || mode != PlaybackMode.Native) return@LaunchedEffect
+        if (isTvMinimalFullscreen && showOverlay) {
+            delay(60L)
+            runCatching { tvOverlayPlayFocusRequester.requestFocus() }
+        } else if (
+            TvRemoteKeyDecisions.shouldRequestPlayerContainerFocus(
+                isTv = isTv,
+                isFullscreen = isFullscreen,
+                overlayVisible = showOverlay,
+                isNativeMode = mode == PlaybackMode.Native
+            )
+        ) {
+            runCatching { playerFocusRequester.requestFocus() }
+        }
+    }
+
     DisposableEffect(Unit) {
         onDispose {
             cancelAutoHide()
@@ -242,9 +316,111 @@ fun InlinePlayerStage(
         }
     }
 
+    val playerContainerFocusable = TvRemoteKeyDecisions.shouldAllowPlayerContainerFocus(
+        isTv = isTv,
+        isFullscreen = isFullscreen,
+        overlayVisible = showOverlay,
+        isNativeMode = mode == PlaybackMode.Native,
+        hasChildFocus = playerChildFocused
+    )
+
     Box(
         modifier = modifier
             .background(Color.Black)
+            .focusRequester(playerFocusRequester)
+            .onPreviewKeyEvent { keyEvent ->
+                if (keyEvent.type != KeyEventType.KeyDown || isCastingThisFilm) {
+                    return@onPreviewKeyEvent false
+                }
+                if (optionsMenuOpen || speedMenuOpen || qualityMenuOpen) {
+                    return@onPreviewKeyEvent false
+                }
+                val nativeKeyCode = keyEvent.nativeKeyEvent.keyCode
+                // 电视端小窗态仅当播放器容器自身聚焦且已进入原生播放态时，确认键直接一键进全屏（不抢子按钮事件）
+                if (TvRemoteKeyDecisions.shouldEnterFullscreenOnOk(
+                        isTv = isTv,
+                        isFullscreen = isFullscreen,
+                        playerContainerSelfFocused = playerSelfFocused,
+                        isNativeMode = mode == PlaybackMode.Native,
+                        keyCode = nativeKeyCode
+                    )
+                ) {
+                    onToggleFullscreen()
+                    return@onPreviewKeyEvent true
+                }
+                val action = TvRemoteKeyDecisions.resolvePlayerAction(
+                    keyCode = nativeKeyCode,
+                    overlayVisible = showOverlay,
+                    isNativeMode = mode == PlaybackMode.Native
+                )
+                if (showOverlay && action == TvPlayerRemoteAction.NONE) {
+                    scheduleAutoHide()
+                    return@onPreviewKeyEvent false
+                }
+                when (action) {
+                    TvPlayerRemoteAction.TOGGLE_PLAY_PAUSE -> {
+                        session.togglePlayback()
+                        if (session.playing.value || session.buffering.value) {
+                            scheduleAutoHide()
+                        } else {
+                            controlsVisible = true
+                        }
+                        true
+                    }
+                    TvPlayerRemoteAction.PLAY -> {
+                        session.resume()
+                        scheduleAutoHide()
+                        true
+                    }
+                    TvPlayerRemoteAction.PAUSE -> {
+                        session.pause()
+                        controlsVisible = true
+                        true
+                    }
+                    TvPlayerRemoteAction.SKIP_BACKWARD -> {
+                        val repeat = keyEvent.nativeKeyEvent.repeatCount
+                        val now = System.currentTimeMillis()
+                        if (TvRemoteKeyDecisions.shouldConsumeRepeatSkip(repeat, now, lastRemoteSkipMs)) {
+                            lastRemoteSkipMs = now
+                            val step = TvRemoteKeyDecisions.computeSkipStepSeconds(repeat)
+                            triggerSkip(-step, showFeedback = true)
+                        }
+                        true
+                    }
+                    TvPlayerRemoteAction.SKIP_FORWARD -> {
+                        val repeat = keyEvent.nativeKeyEvent.repeatCount
+                        val now = System.currentTimeMillis()
+                        if (TvRemoteKeyDecisions.shouldConsumeRepeatSkip(repeat, now, lastRemoteSkipMs)) {
+                            lastRemoteSkipMs = now
+                            val step = TvRemoteKeyDecisions.computeSkipStepSeconds(repeat)
+                            triggerSkip(step, showFeedback = true)
+                        }
+                        true
+                    }
+                    TvPlayerRemoteAction.SHOW_CONTROLS -> {
+                        controlsVisible = true
+                        scheduleAutoHide()
+                        true
+                    }
+                    TvPlayerRemoteAction.NONE -> false
+                }
+            }
+            .tvFocusHighlight(
+                shape = RoundedCornerShape(4.dp),
+                borderWidth = if (isFullscreen) 0.dp else 2.5.dp,
+                focusedContainerAlpha = 0f
+            )
+            .onFocusChanged { state ->
+                if (playerSelfFocused != state.isFocused) {
+                    playerSelfFocused = state.isFocused
+                }
+                val nextChildFocused = state.hasFocus && !state.isFocused
+                if (playerChildFocused != nextChildFocused) {
+                    playerChildFocused = nextChildFocused
+                }
+            }
+            .focusProperties { canFocus = playerContainerFocusable }
+            .focusable()
     ) {
         if (mode == PlaybackMode.Loading && hasWebView) {
             WebViewContainer(
@@ -282,7 +458,7 @@ fun InlinePlayerStage(
         }
 
         // 手势层：单击显隐控栏、双击左右 ±10 秒、长按 2.0× 倍速
-        if (mode == PlaybackMode.Native) {
+        if (mode == PlaybackMode.Native && !isCastingThisFilm) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -316,34 +492,48 @@ fun InlinePlayerStage(
             )
         }
 
-        // 双击快进/后退反馈胶囊
+        // 快进/后退反馈胶囊（电视全屏态居中上方显示步长 + 实时目标时间，方便 2-4 小时大片精准松手）
         AnimatedVisibility(
             visible = skipFeedbackDelta != null,
             enter = fadeIn(),
             exit = fadeOut(),
-            modifier = Modifier
-                .align(if ((skipFeedbackDelta ?: 0) < 0) Alignment.CenterStart else Alignment.CenterEnd)
-                .padding(horizontal = 24.dp)
+            modifier = if (isTvMinimalFullscreen) {
+                Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 28.dp)
+            } else {
+                Modifier
+                    .align(if ((skipFeedbackDelta ?: 0) < 0) Alignment.CenterStart else Alignment.CenterEnd)
+                    .padding(horizontal = 24.dp)
+            }
         ) {
             val delta = skipFeedbackDelta ?: 0
+            val label = TvRemoteKeyDecisions.formatSkipFeedbackLabel(delta)
+            val totalSec = if (timeline.duration > 0.0) timeline.duration else timeline.end
+            val text = if (isTvMinimalFullscreen && totalSec > 0.0) {
+                "$label · ${PlayerPreferences.clock(timeline.elapsed)} / ${PlayerPreferences.clock(totalSec)}"
+            } else {
+                label
+            }
             Row(
                 modifier = Modifier
                     .clip(CircleShape)
-                    .background(Color.Black.copy(alpha = 0.7f))
-                    .padding(horizontal = 12.dp, vertical = 7.dp),
+                    .background(Color.Black.copy(alpha = 0.78f))
+                    .padding(horizontal = if (isTvMinimalFullscreen) 16.dp else 12.dp, vertical = if (isTvMinimalFullscreen) 9.dp else 7.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Icon(
                     imageVector = if (delta < 0) Icons.Default.Replay10 else Icons.Default.Forward10,
                     contentDescription = null,
-                    tint = Color.White,
-                    modifier = Modifier.size(16.dp)
+                    tint = Rose,
+                    modifier = Modifier.size(if (isTvMinimalFullscreen) 18.dp else 16.dp)
                 )
                 Text(
-                    text = if (delta < 0) "后退 10 秒" else "快进 10 秒",
+                    text = text,
                     color = Color.White,
-                    fontSize = 12.sp,
+                    fontSize = if (isTvMinimalFullscreen) 15.sp else 12.sp,
+                    fontFamily = if (isTvMinimalFullscreen) FontFamily.Monospace else FontFamily.Default,
                     fontWeight = FontWeight.SemiBold
                 )
             }
@@ -420,12 +610,16 @@ fun InlinePlayerStage(
                         if (needsSiteConfirmation) {
                             Button(
                                 onClick = onConfirmSite,
-                                colors = ButtonDefaults.buttonColors(containerColor = Rose, contentColor = Color(0xFF2A0014))
+                                colors = ButtonDefaults.buttonColors(containerColor = Rose, contentColor = Color(0xFF2A0014)),
+                                modifier = Modifier.tvFocusHighlight(shape = CircleShape, borderWidth = 2.5.dp, borderColor = Color.White)
                             ) {
                                 Text("前往站点确认")
                             }
                         }
-                        OutlinedButton(onClick = { session.reloadFilm() }) {
+                        OutlinedButton(
+                            onClick = { session.reloadFilm() },
+                            modifier = Modifier.tvFocusHighlight(shape = CircleShape, borderWidth = 2.dp)
+                        ) {
                             Text("重新载入", color = Color.White)
                         }
                     }
@@ -464,6 +658,273 @@ fun InlinePlayerStage(
             exit = fadeOut(),
             modifier = Modifier.fillMaxSize()
         ) {
+            if (isTvMinimalFullscreen && mode != PlaybackMode.Native) {
+                Box(modifier = Modifier.fillMaxSize()) {
+                    Text(
+                        text = film.title,
+                        color = Color.White,
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(horizontal = 28.dp, vertical = 18.dp)
+                    )
+                }
+            } else if (isTvMinimalFullscreen && mode == PlaybackMode.Native) {
+                // 电视极简全屏控栏：顶部仅片名，底部仅进度条 + 4 个单行焦点按钮（播放、清晰度、倍速、重载）
+                val shown = scrubValue ?: timeline.elapsed
+                val span = max(0.01, timeline.end - timeline.start)
+                val ratio = min(1.0, max(0.0, (shown - timeline.start) / span)).toFloat()
+                Box(modifier = Modifier.fillMaxSize()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(72.dp)
+                            .align(Alignment.TopCenter)
+                            .background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.72f), Color.Transparent)))
+                    )
+                    Text(
+                        text = film.title,
+                        color = Color.White,
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(horizontal = 28.dp, vertical = 18.dp)
+                    )
+
+                    if (!playing && !buffering) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.Center)
+                                .size(68.dp)
+                                .clip(CircleShape)
+                                .background(Color.Black.copy(alpha = 0.56f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = if (ended) Icons.Default.Replay else Icons.Default.PlayArrow,
+                                contentDescription = if (ended) "重新播放" else "已暂停",
+                                tint = Color.White,
+                                modifier = Modifier.size(38.dp)
+                            )
+                        }
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(132.dp)
+                            .align(Alignment.BottomCenter)
+                            .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.86f))))
+                    )
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .align(Alignment.BottomCenter)
+                            .padding(horizontal = 28.dp, vertical = 18.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(5.dp)
+                                .clip(RoundedCornerShape(3.dp))
+                                .background(Color.White.copy(alpha = 0.25f))
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth(ratio)
+                                    .fillMaxHeight()
+                                    .background(Rose)
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Text(
+                                text = "${PlayerPreferences.clock(shown)} / ${PlayerPreferences.clock(if (timeline.duration > 0) timeline.duration else timeline.end)}",
+                                color = Color.White.copy(alpha = 0.94f),
+                                fontSize = 14.sp,
+                                fontFamily = FontFamily.Monospace,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .tvFocusHighlight(shape = RoundedCornerShape(8.dp), borderWidth = 2.dp)
+                                    .clickable(enabled = canSeek) {
+                                        cancelAutoHide()
+                                        onShowJump()
+                                    }
+                                    .padding(horizontal = 8.dp, vertical = 6.dp)
+                            )
+                            Text(
+                                text = "· 左右键长按加速快进 · 点时间可跳转",
+                                color = Color.White.copy(alpha = 0.58f),
+                                fontSize = 12.sp
+                            )
+                            Spacer(modifier = Modifier.weight(1f))
+
+                            Text(
+                                text = if (playing) "暂停" else "播放",
+                                color = Color.White,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier
+                                    .focusRequester(tvOverlayPlayFocusRequester)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(Color.White.copy(alpha = 0.12f))
+                                    .tvFocusHighlight(shape = RoundedCornerShape(8.dp), borderWidth = 2.dp)
+                                    .clickable {
+                                        session.togglePlayback()
+                                        if (session.playing.value || session.buffering.value) {
+                                            controlsVisible = false
+                                        }
+                                    }
+                                    .padding(horizontal = 14.dp, vertical = 7.dp)
+                            )
+
+                            if (onToggleFavorite != null) {
+                                Text(
+                                    text = if (isFavorite) "已收藏" else "收藏",
+                                    color = if (isFavorite) Rose else Color.White,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(Color.White.copy(alpha = 0.12f))
+                                        .tvFocusHighlight(shape = RoundedCornerShape(8.dp), borderWidth = 2.dp)
+                                        .clickable {
+                                            onToggleFavorite()
+                                            scheduleAutoHide()
+                                        }
+                                        .padding(horizontal = 14.dp, vertical = 7.dp)
+                                )
+                            }
+
+                            Box {
+                                Text(
+                                    text = qualityBadgeLabel,
+                                    color = Color.White,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(Color.White.copy(alpha = 0.12f))
+                                        .tvFocusHighlight(shape = RoundedCornerShape(8.dp), borderWidth = 2.dp)
+                                        .clickable {
+                                            cancelAutoHide()
+                                            qualityMenuOpen = true
+                                        }
+                                        .padding(horizontal = 14.dp, vertical = 7.dp)
+                                )
+                                DropdownMenu(
+                                    expanded = qualityMenuOpen,
+                                    onDismissRequest = {
+                                        qualityMenuOpen = false
+                                        scheduleAutoHide()
+                                    },
+                                    containerColor = InkCard,
+                                    modifier = Modifier
+                                        .widthIn(min = 96.dp, max = 132.dp)
+                                        .heightIn(max = 220.dp)
+                                ) {
+                                    CompactMenuOptionRow(
+                                        label = "自动",
+                                        selected = selectedQuality == VideoQualitySelection.Auto,
+                                        onClick = {
+                                            qualityMenuOpen = false
+                                            session.selectVideoQuality(VideoQualitySelection.Auto)
+                                            scheduleAutoHide()
+                                        }
+                                    )
+                                    if (qualityOptions.size > 1) {
+                                        qualityOptions.forEach { option ->
+                                            CompactMenuOptionRow(
+                                                label = option.label,
+                                                selected = selectedQuality == option.selection,
+                                                onClick = {
+                                                    qualityMenuOpen = false
+                                                    session.selectVideoQuality(option.selection)
+                                                    scheduleAutoHide()
+                                                }
+                                            )
+                                        }
+                                    } else {
+                                        val singleLabel = activeVideoHeight?.let {
+                                            VideoQualityRules.resolutionLabel(it, 0)
+                                        } ?: "默认"
+                                        CompactMenuOptionRow(
+                                            label = singleLabel,
+                                            selected = false,
+                                            enabled = false,
+                                            onClick = {}
+                                        )
+                                    }
+                                }
+                            }
+
+                            Box {
+                                Text(
+                                    text = PlayerPreferences.rateLabel(rate),
+                                    color = Color.White,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(Color.White.copy(alpha = 0.12f))
+                                        .tvFocusHighlight(shape = RoundedCornerShape(8.dp), borderWidth = 2.dp)
+                                        .clickable {
+                                            cancelAutoHide()
+                                            speedMenuOpen = true
+                                        }
+                                        .padding(horizontal = 14.dp, vertical = 7.dp)
+                                )
+                                DropdownMenu(
+                                    expanded = speedMenuOpen,
+                                    onDismissRequest = {
+                                        speedMenuOpen = false
+                                        scheduleAutoHide()
+                                    },
+                                    containerColor = InkCard
+                                ) {
+                                    PlayerPreferences.rates.forEach { option ->
+                                        DropdownMenuItem(
+                                            text = { Text(PlayerPreferences.rateLabel(option)) },
+                                            trailingIcon = if (option == rate) {
+                                                { Icon(Icons.Default.Check, contentDescription = null, tint = Rose) }
+                                            } else null,
+                                            onClick = {
+                                                speedMenuOpen = false
+                                                onRateChange(option)
+                                                scheduleAutoHide()
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+
+                            Text(
+                                text = "重载",
+                                color = Color.White,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(Color.White.copy(alpha = 0.12f))
+                                    .tvFocusHighlight(shape = RoundedCornerShape(8.dp), borderWidth = 2.dp)
+                                    .clickable {
+                                        controlsVisible = false
+                                        session.reloadFilm()
+                                    }
+                                    .padding(horizontal = 14.dp, vertical = 7.dp)
+                            )
+                        }
+                    }
+                }
+            } else {
             Box(modifier = Modifier.fillMaxSize()) {
                 Box(
                     modifier = Modifier
@@ -496,6 +957,7 @@ fun InlinePlayerStage(
                         modifier = Modifier
                             .size(36.dp)
                             .clip(CircleShape)
+                            .tvFocusHighlight(shape = CircleShape, borderWidth = 2.dp)
                             .background(Color.Black.copy(alpha = 0.36f))
                     ) {
                         Icon(
@@ -518,12 +980,34 @@ fun InlinePlayerStage(
                         Spacer(modifier = Modifier.weight(1f))
                     }
 
+                    if (onOpenCastPicker != null && mode == PlaybackMode.Native) {
+                        IconButton(
+                            onClick = {
+                                cancelAutoHide()
+                                onOpenCastPicker()
+                            },
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clip(CircleShape)
+                                .background(Color.Black.copy(alpha = 0.36f))
+                        ) {
+                            Icon(
+                                imageVector = if (castState.isCasting) Icons.Default.CastConnected else Icons.Default.Cast,
+                                contentDescription = "投屏到电视",
+                                tint = if (castState.isCasting) Rose else Color.White,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                    }
+
                     Box {
                         IconButton(
                             onClick = { optionsMenuOpen = true },
                             modifier = Modifier
                                 .size(36.dp)
                                 .clip(CircleShape)
+                                .tvFocusHighlight(shape = CircleShape, borderWidth = 2.dp)
                                 .background(Color.Black.copy(alpha = 0.36f))
                         ) {
                             Icon(
@@ -587,6 +1071,7 @@ fun InlinePlayerStage(
                             modifier = Modifier
                                 .size(46.dp)
                                 .clip(CircleShape)
+                                .tvFocusHighlight(shape = CircleShape, borderWidth = 2.dp)
                                 .background(Color.Black.copy(alpha = 0.36f))
                         ) {
                             Icon(
@@ -610,6 +1095,7 @@ fun InlinePlayerStage(
                                 modifier = Modifier
                                     .size(58.dp)
                                     .clip(CircleShape)
+                                    .tvFocusHighlight(shape = CircleShape, borderWidth = 2.5.dp)
                                     .background(Color.Black.copy(alpha = 0.48f))
                             ) {
                                 when {
@@ -661,6 +1147,7 @@ fun InlinePlayerStage(
                             modifier = Modifier
                                 .size(46.dp)
                                 .clip(CircleShape)
+                                .tvFocusHighlight(shape = CircleShape, borderWidth = 2.dp)
                                 .background(Color.Black.copy(alpha = 0.36f))
                         ) {
                             Icon(
@@ -716,6 +1203,7 @@ fun InlinePlayerStage(
                             Row(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(6.dp))
+                                    .tvFocusHighlight(shape = RoundedCornerShape(6.dp), borderWidth = 2.dp)
                                     .clickable(enabled = canSeek, onClick = onShowJump)
                                     .padding(horizontal = 4.dp, vertical = 4.dp),
                                 verticalAlignment = Alignment.CenterVertically
@@ -749,6 +1237,7 @@ fun InlinePlayerStage(
                                     fontWeight = FontWeight.Medium,
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(6.dp))
+                                        .tvFocusHighlight(shape = RoundedCornerShape(6.dp), borderWidth = 2.dp)
                                         .clickable(enabled = !isOffline) {
                                             cancelAutoHide()
                                             qualityMenuOpen = true
@@ -817,12 +1306,16 @@ fun InlinePlayerStage(
                                 fontWeight = FontWeight.Medium,
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(6.dp))
+                                    .tvFocusHighlight(shape = RoundedCornerShape(6.dp), borderWidth = 2.dp)
                                     .clickable { speedMenuOpen = true }
                                     .padding(horizontal = 8.dp, vertical = 4.dp)
                             )
                             IconButton(
                                 onClick = onToggleFullscreen,
-                                modifier = Modifier.size(34.dp)
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(CircleShape)
+                                    .tvFocusHighlight(shape = CircleShape, borderWidth = 2.dp)
                             ) {
                                 Icon(
                                     imageVector = if (isFullscreen) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,
@@ -835,10 +1328,13 @@ fun InlinePlayerStage(
                     }
                 }
             }
+            }
         }
 
-        // 收起控栏时的极细底部进度条
-        if (!showOverlay && mode == PlaybackMode.Native) {
+        // 收起控栏时的极细底部进度条（电视全屏看片时保持 100% 干净画面，仅快进反馈时显现进度）
+        if (!showOverlay && !isCastingThisFilm && mode == PlaybackMode.Native &&
+            (!isTvMinimalFullscreen || skipFeedbackDelta != null)
+        ) {
             val span = max(0.01, timeline.end - timeline.start)
             val ratio = min(1.0, max(0.0, (timeline.elapsed - timeline.start) / span)).toFloat()
             Box(
@@ -856,28 +1352,53 @@ fun InlinePlayerStage(
                 )
             }
         }
+
+        // 正在投屏本片时显示播放器内嵌电视遥控面板
+        if (isCastingThisFilm) {
+            TvCastStageOverlay(
+                film = film,
+                castState = castState,
+                isFullscreen = isFullscreen,
+                onBack = onBack,
+                onToggleFullscreen = onToggleFullscreen,
+                onOpenDevicePicker = { onOpenCastPicker?.invoke() },
+                onTogglePlayPause = onCastTogglePlayPause,
+                onSeek = onCastSeek,
+                onSkip = onCastSkip,
+                onAdjustVolume = onCastAdjustVolume,
+                onStopCast = onStopCast,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
     }
 }
 
 @Composable
 fun FullscreenOrientationEffect(isFullscreen: Boolean) {
     val context = LocalContext.current
-    DisposableEffect(isFullscreen) {
+    val isTv = rememberIsTvDevice()
+    DisposableEffect(isFullscreen, isTv) {
         val activity = context as? Activity
         if (activity != null) {
             val controller = WindowCompat.getInsetsController(activity.window, activity.window.decorView)
             if (isFullscreen) {
-                activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                if (!isTv) {
+                    activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                }
                 controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
                 controller.hide(WindowInsetsCompat.Type.systemBars())
             } else {
-                activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                if (!isTv) {
+                    activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                }
                 controller.show(WindowInsetsCompat.Type.systemBars())
             }
         }
         onDispose {
             if (isFullscreen && activity != null) {
-                activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                if (!isTv) {
+                    activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                }
                 WindowCompat.getInsetsController(activity.window, activity.window.decorView)
                     .show(WindowInsetsCompat.Type.systemBars())
             }
@@ -916,7 +1437,7 @@ fun JumpToTimeDialog(
 
     if (typingMode) {
         val typedTarget = parseTypedSeconds(textInput)
-        AlertDialog(
+        TvSafeAlertDialog(
             onDismissRequest = { typingMode = false },
             title = { Text("输入时间") },
             text = {
@@ -936,7 +1457,8 @@ fun JumpToTimeDialog(
                 }
             },
             confirmButton = {
-                TextButton(
+                TvDialogTextButton(
+                    text = "跳转",
                     enabled = typedTarget != null,
                     onClick = {
                         typedTarget?.let {
@@ -944,10 +1466,10 @@ fun JumpToTimeDialog(
                             onDismiss()
                         }
                     }
-                ) { Text("跳转") }
+                )
             },
             dismissButton = {
-                TextButton(onClick = { typingMode = false }) { Text("返回") }
+                TvDialogTextButton(text = "返回", onClick = { typingMode = false })
             }
         )
         return
@@ -957,7 +1479,7 @@ fun JumpToTimeDialog(
     val minute = (selection / 60) % 60
     val second = selection % 60
 
-    AlertDialog(
+    TvSafeAlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("跳至时间") },
         text = {
@@ -1010,10 +1532,13 @@ fun JumpToTimeDialog(
                         fontFamily = FontFamily.Monospace,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    TextButton(onClick = {
-                        textInput = ""
-                        typingMode = true
-                    }) {
+                    TextButton(
+                        onClick = {
+                            textInput = ""
+                            typingMode = true
+                        },
+                        modifier = Modifier.tvFocusHighlight(shape = CircleShape, borderWidth = 2.dp)
+                    ) {
                         Icon(Icons.Default.Keyboard, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(6.dp))
                         Text("键盘输入")
@@ -1022,16 +1547,17 @@ fun JumpToTimeDialog(
             }
         },
         confirmButton = {
-            TextButton(
+            TvDialogTextButton(
+                text = "跳转",
                 enabled = canPick,
                 onClick = {
                     onSeek(selection.toDouble())
                     onDismiss()
                 }
-            ) { Text("跳转") }
+            )
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("取消") }
+            TvDialogTextButton(text = "取消", onClick = onDismiss)
         }
     )
 }
@@ -1045,13 +1571,19 @@ private fun TimeStepperColumn(
 ) {
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
         Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        TextButton(onClick = onIncrement) { Text("+") }
+        TextButton(
+            onClick = onIncrement,
+            modifier = Modifier.tvFocusHighlight(shape = CircleShape, borderWidth = 2.dp)
+        ) { Text("+") }
         Text(
             text = String.format(java.util.Locale.US, "%02d", value),
             style = MaterialTheme.typography.titleMedium,
             fontFamily = FontFamily.Monospace
         )
-        TextButton(onClick = onDecrement) { Text("−") }
+        TextButton(
+            onClick = onDecrement,
+            modifier = Modifier.tvFocusHighlight(shape = CircleShape, borderWidth = 2.dp)
+        ) { Text("−") }
     }
 }
 
@@ -1070,6 +1602,7 @@ private fun CompactMenuOptionRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .tvFocusHighlight(shape = RoundedCornerShape(6.dp), borderWidth = 2.dp)
             .clickable(enabled = enabled, onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
