@@ -38,7 +38,6 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -68,7 +67,6 @@ import io.github.tanzhenglian.getav.android.web.CatalogSession
 import io.github.tanzhenglian.getav.android.web.ContentRuleProfile
 import io.github.tanzhenglian.getav.android.web.WebSession
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
 import kotlin.math.max
 import kotlin.math.roundToInt
@@ -91,20 +89,34 @@ fun WebViewContainer(
             FrameLayout(ctx).apply {
                 clipChildren = true
                 clipToPadding = true
+                descendantFocusability = if (hideFromAccessibility) {
+                    ViewGroup.FOCUS_BLOCK_DESCENDANTS
+                } else {
+                    ViewGroup.FOCUS_AFTER_DESCENDANTS
+                }
                 importantForAccessibility = if (hideFromAccessibility) {
                     View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
                 } else {
                     View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
                 }
+                webView.isFocusable = !hideFromAccessibility
+                webView.isFocusableInTouchMode = !hideFromAccessibility
                 attachWebView(this, webView, cropRect, density)
             }
         },
         update = { container ->
+            container.descendantFocusability = if (hideFromAccessibility) {
+                ViewGroup.FOCUS_BLOCK_DESCENDANTS
+            } else {
+                ViewGroup.FOCUS_AFTER_DESCENDANTS
+            }
             container.importantForAccessibility = if (hideFromAccessibility) {
                 View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
             } else {
                 View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
             }
+            webView.isFocusable = !hideFromAccessibility
+            webView.isFocusableInTouchMode = !hideFromAccessibility
             attachWebView(container, webView, cropRect, density)
         },
         onRelease = { container ->
@@ -163,37 +175,20 @@ fun CenteredVerificationOverlay(
     val gateRect by catalog.gateRect.collectAsState()
     val compactCrop = gateRect?.takeIf { it.width >= 160.0 && it.height >= 40.0 && it.height <= 140.0 }
     val isTv = rememberIsTvDevice()
-    val coroutineScope = rememberCoroutineScope()
-    val ageConfirmFocusRequester = remember { FocusRequester() }
-    val leaveFocusRequester = remember { FocusRequester() }
     val refreshFocusRequester = remember { FocusRequester() }
     val closeFocusRequester = remember { FocusRequester() }
-    var ageButtonLabel by remember { mutableStateOf<String?>(null) }
 
-    // 仅检测常规“年龄确认”按钮（严格排除人机安全验证/Cloudflare 挑战），以便电视遥控器用原生确认键点选
-    LaunchedEffect(catalog, compactCrop) {
-        if (compactCrop != null) {
-            ageButtonLabel = null
-            return@LaunchedEffect
-        }
-        while (true) {
-            val detected = catalog.evaluateJsString(AGE_GATE_DETECT_SCRIPT)
-                ?.trim()
-                ?.takeIf { it.isNotEmpty() }
-            if (detected != ageButtonLabel) {
-                ageButtonLabel = detected
-            }
-            delay(400L)
-        }
-    }
-
-    LaunchedEffect(isTv, ageButtonLabel, compactCrop) {
+    // 电视端打开弹窗时，把遥控器焦点直接交给 WebView 并聚焦网页原按钮（仅聚焦并加可见外框，不自动点击）
+    LaunchedEffect(isTv, catalog, compactCrop) {
         if (!isTv || compactCrop != null) return@LaunchedEffect
-        delay(120L)
-        if (ageButtonLabel != null) {
-            runCatching { ageConfirmFocusRequester.requestFocus() }
-        } else {
-            runCatching { refreshFocusRequester.requestFocus() }
+        for (attempt in 0 until 8) {
+            delay(if (attempt == 0) 200L else 400L)
+            val webView = catalog.webView
+            webView.isFocusable = true
+            webView.isFocusableInTouchMode = true
+            webView.requestFocus()
+            val focused = catalog.evaluateJsString(AGE_GATE_FOCUS_WEB_BUTTON_SCRIPT)
+            if (focused == "1") break
         }
     }
 
@@ -241,7 +236,6 @@ fun CenteredVerificationOverlay(
             } else {
                 val cardWidth = (maxWidth * 0.92f).coerceAtMost(480.dp)
                 val cardHeight = (maxHeight * 0.80f).coerceAtMost(640.dp)
-                val hasAgeBtn = ageButtonLabel != null
                 Column(
                     modifier = Modifier
                         .width(cardWidth)
@@ -273,10 +267,7 @@ fun CenteredVerificationOverlay(
                             onClick = { catalog.open(ignoreCache = true) },
                             modifier = Modifier
                                 .focusRequester(refreshFocusRequester)
-                                .focusProperties {
-                                    right = closeFocusRequester
-                                    if (hasAgeBtn) down = ageConfirmFocusRequester
-                                }
+                                .focusProperties { right = closeFocusRequester }
                                 .tvFocusHighlight(shape = RoundedCornerShape(8.dp), borderWidth = 2.dp)
                         ) {
                             Text("刷新", color = Rose)
@@ -285,10 +276,7 @@ fun CenteredVerificationOverlay(
                             onClick = onDismiss,
                             modifier = Modifier
                                 .focusRequester(closeFocusRequester)
-                                .focusProperties {
-                                    left = refreshFocusRequester
-                                    if (hasAgeBtn) down = leaveFocusRequester
-                                }
+                                .focusProperties { left = refreshFocusRequester }
                                 .tvFocusHighlight(shape = RoundedCornerShape(8.dp), borderWidth = 2.dp)
                         ) {
                             Text("关闭", color = Color.White.copy(alpha = 0.78f))
@@ -301,79 +289,36 @@ fun CenteredVerificationOverlay(
                             .fillMaxWidth()
                             .weight(1f)
                     )
-                    val confirmLabel = ageButtonLabel
-                    if (confirmLabel != null) {
-                        HorizontalDivider(color = SubtleBorder)
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .background(InkCard)
-                                .padding(horizontal = 16.dp, vertical = 12.dp),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Button(
-                                onClick = {
-                                    coroutineScope.launch {
-                                        catalog.evaluateJsString(AGE_GATE_CLICK_SCRIPT)
-                                    }
-                                },
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = Rose,
-                                    contentColor = Color(0xFF2A0014)
-                                ),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .focusRequester(ageConfirmFocusRequester)
-                                    .focusProperties {
-                                        up = refreshFocusRequester
-                                        right = leaveFocusRequester
-                                    }
-                                    .tvFocusHighlight(
-                                        shape = RoundedCornerShape(10.dp),
-                                        borderWidth = 3.dp,
-                                        borderColor = Color.White
-                                    )
-                            ) {
-                                Text(confirmLabel, fontWeight = FontWeight.SemiBold)
-                            }
-                            TextButton(
-                                onClick = onDismiss,
-                                modifier = Modifier
-                                    .focusRequester(leaveFocusRequester)
-                                    .focusProperties {
-                                        up = closeFocusRequester
-                                        left = ageConfirmFocusRequester
-                                    }
-                                    .tvFocusHighlight(shape = RoundedCornerShape(10.dp), borderWidth = 2.dp)
-                            ) {
-                                Text("离开", color = Color.White.copy(alpha = 0.8f))
-                            }
-                        }
-                    }
                 }
             }
         }
     }
 }
 
-private const val AGE_GATE_GUARD_JS = """
-  var compact = function(v) { return String(v || '').replace(/\s+/g, ' ').trim(); };
-  if (document.querySelector('#challenge-stage, #challenge-running, #challenge-form, #turnstile-wrapper, iframe[src*="challenges.cloudflare.com"]')) {
-    return '';
-  }
-  var bodyText = compact(document.body ? document.body.innerText : '');
-  if (/verify you are human|performing security verification|正在进行安全验证|正在進行安全驗證|验证您是真人|驗證您是真人/i.test(bodyText)) {
-    return '';
-  }
-  var visible = function(el) {
-    if (!el) return false;
-    var r = el.getBoundingClientRect();
-    if (r.width <= 0 || r.height <= 0) return false;
-    var s = getComputedStyle(el);
-    return s.display !== 'none' && s.visibility !== 'hidden' && parseFloat(s.opacity || '1') > 0;
-  };
-  var findAgeConfirmBtn = function() {
+private const val AGE_GATE_FOCUS_WEB_BUTTON_SCRIPT = """
+(function() {
+  try {
+    var compact = function(v) { return String(v || '').replace(/\s+/g, ' ').trim(); };
+    if (document.querySelector('#challenge-stage, #challenge-running, #challenge-form, #turnstile-wrapper, iframe[src*="challenges.cloudflare.com"]')) {
+      return '0';
+    }
+    var bodyText = compact(document.body ? document.body.innerText : '');
+    if (/verify you are human|performing security verification|正在进行安全验证|正在進行安全驗證|验证您是真人|驗證您是真人/i.test(bodyText)) {
+      return '0';
+    }
+    if (!document.getElementById('__getav_tv_focus_style')) {
+      var st = document.createElement('style');
+      st.id = '__getav_tv_focus_style';
+      st.textContent = 'button:focus, a:focus, [role="button"]:focus { outline: 3px solid #ffffff !important; outline-offset: 3px !important; box-shadow: 0 0 0 5px rgba(244,63,94,0.45) !important; }';
+      (document.head || document.documentElement).appendChild(st);
+    }
+    var visible = function(el) {
+      if (!el) return false;
+      var r = el.getBoundingClientRect();
+      if (r.width <= 0 || r.height <= 0) return false;
+      var s = getComputedStyle(el);
+      return s.display !== 'none' && s.visibility !== 'hidden' && parseFloat(s.opacity || '1') > 0;
+    };
     var nodes = document.querySelectorAll('button, a, [role="button"]');
     for (var i = 0; i < nodes.length; i++) {
       var el = nodes[i];
@@ -382,33 +327,12 @@ private const val AGE_GATE_GUARD_JS = """
       if (!t || t.length > 36) continue;
       if (/离开|離開|退出|未满|未滿|leave|exit|cancel/i.test(t)) continue;
       if (/(?:我已)?(?:年满|年滿|满|滿)\s*(?:18|21)|(?:18|21)\s*(?:岁|歲|\+)/i.test(t)) {
-        return el;
+        if (el.tabIndex < 0) el.tabIndex = 0;
+        el.focus();
+        return document.activeElement === el ? '1' : '0';
       }
     }
-    return null;
-  };
-"""
-
-private const val AGE_GATE_DETECT_SCRIPT = """
-(function() {
-  try {
-    $AGE_GATE_GUARD_JS
-    var btn = findAgeConfirmBtn();
-    return btn ? compact(btn.innerText || btn.textContent || '我已满 18 岁 - 进入') : '';
-  } catch (e) {
-    return '';
-  }
-})();
-"""
-
-private const val AGE_GATE_CLICK_SCRIPT = """
-(function() {
-  try {
-    $AGE_GATE_GUARD_JS
-    var btn = findAgeConfirmBtn();
-    if (!btn) return '0';
-    btn.click();
-    return '1';
+    return '0';
   } catch (e) {
     return '0';
   }
