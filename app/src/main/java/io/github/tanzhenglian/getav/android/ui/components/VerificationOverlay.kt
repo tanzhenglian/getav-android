@@ -4,7 +4,6 @@ import android.view.View
 import android.view.ViewGroup
 import android.webkit.WebView
 import android.widget.FrameLayout
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -46,6 +45,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
@@ -54,6 +54,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import io.github.tanzhenglian.getav.android.data.OfficialDomain
 import io.github.tanzhenglian.getav.android.data.RawOfficialDomainEntry
 import io.github.tanzhenglian.getav.android.data.SiteRules
@@ -163,10 +165,10 @@ fun CenteredVerificationOverlay(
     val isTv = rememberIsTvDevice()
     val coroutineScope = rememberCoroutineScope()
     val ageConfirmFocusRequester = remember { FocusRequester() }
+    val leaveFocusRequester = remember { FocusRequester() }
     val refreshFocusRequester = remember { FocusRequester() }
+    val closeFocusRequester = remember { FocusRequester() }
     var ageButtonLabel by remember { mutableStateOf<String?>(null) }
-
-    BackHandler(onBack = onDismiss)
 
     // 仅检测常规“年龄确认”按钮（严格排除人机安全验证/Cloudflare 挑战），以便电视遥控器用原生确认键点选
     LaunchedEffect(catalog, compactCrop) {
@@ -181,13 +183,13 @@ fun CenteredVerificationOverlay(
             if (detected != ageButtonLabel) {
                 ageButtonLabel = detected
             }
-            delay(500L)
+            delay(400L)
         }
     }
 
     LaunchedEffect(isTv, ageButtonLabel, compactCrop) {
         if (!isTv || compactCrop != null) return@LaunchedEffect
-        delay(80L)
+        delay(120L)
         if (ageButtonLabel != null) {
             runCatching { ageConfirmFocusRequester.requestFocus() }
         } else {
@@ -195,123 +197,158 @@ fun CenteredVerificationOverlay(
         }
     }
 
-    BoxWithConstraints(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.62f))
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                onClick = onDismiss
-            ),
-        contentAlignment = Alignment.Center
+    // 使用独立模态 Dialog 窗口彻底隔离底层片单与导航栏的遥控器焦点，避免方向键穿透到背景影片上
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            dismissOnBackPress = true,
+            dismissOnClickOutside = true
+        )
     ) {
-        val maxCropWidth = (maxWidth.value - 24f).coerceAtLeast(280f)
-        if (compactCrop != null && compactCrop.width <= maxCropWidth) {
-            val boxWidth = max(280.0, compactCrop.width).dp
-            val boxHeight = max(62.0, compactCrop.height).dp
-            Box(
-                modifier = Modifier
-                    .size(width = boxWidth, height = boxHeight)
-                    .shadow(18.dp, RoundedCornerShape(8.dp))
-                    .clip(RoundedCornerShape(8.dp))
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        onClick = {}
-                    )
-            ) {
-                WebViewContainer(
-                    webView = catalog.webView,
-                    modifier = Modifier.fillMaxSize(),
-                    cropRect = compactCrop
-                )
-            }
-        } else {
-            val cardWidth = (maxWidth * 0.92f).coerceAtMost(480.dp)
-            val cardHeight = (maxHeight * 0.80f).coerceAtMost(640.dp)
-            Column(
-                modifier = Modifier
-                    .width(cardWidth)
-                    .height(cardHeight)
-                    .shadow(22.dp, RoundedCornerShape(18.dp))
-                    .clip(RoundedCornerShape(18.dp))
-                    .border(1.dp, SubtleBorder, RoundedCornerShape(18.dp))
-                    .background(InkSurface)
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        onClick = {}
-                    )
-            ) {
-                Row(
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.62f))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = onDismiss
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            val maxCropWidth = (maxWidth.value - 24f).coerceAtLeast(280f)
+            if (compactCrop != null && compactCrop.width <= maxCropWidth) {
+                val boxWidth = max(280.0, compactCrop.width).dp
+                val boxHeight = max(62.0, compactCrop.height).dp
+                Box(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                        .size(width = boxWidth, height = boxHeight)
+                        .shadow(18.dp, RoundedCornerShape(8.dp))
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = {}
+                        )
                 ) {
-                    Text(
-                        text = "站点访问确认",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = Color.White,
-                        modifier = Modifier.weight(1f)
+                    WebViewContainer(
+                        webView = catalog.webView,
+                        modifier = Modifier.fillMaxSize(),
+                        cropRect = compactCrop
                     )
-                    TextButton(
-                        onClick = { catalog.open(ignoreCache = true) },
-                        modifier = Modifier
-                            .focusRequester(refreshFocusRequester)
-                            .tvFocusHighlight(shape = RoundedCornerShape(8.dp), borderWidth = 2.dp)
-                    ) {
-                        Text("刷新", color = Rose)
-                    }
-                    TextButton(
-                        onClick = onDismiss,
-                        modifier = Modifier.tvFocusHighlight(shape = RoundedCornerShape(8.dp), borderWidth = 2.dp)
-                    ) {
-                        Text("关闭", color = Color.White.copy(alpha = 0.78f))
-                    }
                 }
-                HorizontalDivider(color = SubtleBorder)
-                WebViewContainer(
-                    webView = catalog.webView,
+            } else {
+                val cardWidth = (maxWidth * 0.92f).coerceAtMost(480.dp)
+                val cardHeight = (maxHeight * 0.80f).coerceAtMost(640.dp)
+                val hasAgeBtn = ageButtonLabel != null
+                Column(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f)
-                )
-                val confirmLabel = ageButtonLabel
-                if (confirmLabel != null) {
-                    HorizontalDivider(color = SubtleBorder)
+                        .width(cardWidth)
+                        .height(cardHeight)
+                        .shadow(22.dp, RoundedCornerShape(18.dp))
+                        .clip(RoundedCornerShape(18.dp))
+                        .border(1.dp, SubtleBorder, RoundedCornerShape(18.dp))
+                        .background(InkSurface)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = {}
+                        )
+                ) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .background(InkCard)
-                            .padding(horizontal = 16.dp, vertical = 12.dp),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Button(
-                            onClick = {
-                                coroutineScope.launch {
-                                    catalog.evaluateJsString(AGE_GATE_CLICK_SCRIPT)
-                                }
-                            },
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = Rose,
-                                contentColor = Color(0xFF2A0014)
-                            ),
+                        Text(
+                            text = "站点访问确认",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color.White,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(
+                            onClick = { catalog.open(ignoreCache = true) },
                             modifier = Modifier
-                                .weight(1f)
-                                .focusRequester(ageConfirmFocusRequester)
-                                .tvFocusHighlight(shape = RoundedCornerShape(10.dp), borderWidth = 2.5.dp)
+                                .focusRequester(refreshFocusRequester)
+                                .focusProperties {
+                                    right = closeFocusRequester
+                                    if (hasAgeBtn) down = ageConfirmFocusRequester
+                                }
+                                .tvFocusHighlight(shape = RoundedCornerShape(8.dp), borderWidth = 2.dp)
                         ) {
-                            Text(confirmLabel, fontWeight = FontWeight.SemiBold)
+                            Text("刷新", color = Rose)
                         }
                         TextButton(
                             onClick = onDismiss,
-                            modifier = Modifier.tvFocusHighlight(shape = RoundedCornerShape(10.dp), borderWidth = 2.dp)
+                            modifier = Modifier
+                                .focusRequester(closeFocusRequester)
+                                .focusProperties {
+                                    left = refreshFocusRequester
+                                    if (hasAgeBtn) down = leaveFocusRequester
+                                }
+                                .tvFocusHighlight(shape = RoundedCornerShape(8.dp), borderWidth = 2.dp)
                         ) {
-                            Text("离开", color = Color.White.copy(alpha = 0.8f))
+                            Text("关闭", color = Color.White.copy(alpha = 0.78f))
+                        }
+                    }
+                    HorizontalDivider(color = SubtleBorder)
+                    WebViewContainer(
+                        webView = catalog.webView,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f)
+                    )
+                    val confirmLabel = ageButtonLabel
+                    if (confirmLabel != null) {
+                        HorizontalDivider(color = SubtleBorder)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(InkCard)
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Button(
+                                onClick = {
+                                    coroutineScope.launch {
+                                        catalog.evaluateJsString(AGE_GATE_CLICK_SCRIPT)
+                                    }
+                                },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = Rose,
+                                    contentColor = Color(0xFF2A0014)
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .focusRequester(ageConfirmFocusRequester)
+                                    .focusProperties {
+                                        up = refreshFocusRequester
+                                        right = leaveFocusRequester
+                                    }
+                                    .tvFocusHighlight(
+                                        shape = RoundedCornerShape(10.dp),
+                                        borderWidth = 3.dp,
+                                        borderColor = Color.White
+                                    )
+                            ) {
+                                Text(confirmLabel, fontWeight = FontWeight.SemiBold)
+                            }
+                            TextButton(
+                                onClick = onDismiss,
+                                modifier = Modifier
+                                    .focusRequester(leaveFocusRequester)
+                                    .focusProperties {
+                                        up = closeFocusRequester
+                                        left = ageConfirmFocusRequester
+                                    }
+                                    .tvFocusHighlight(shape = RoundedCornerShape(10.dp), borderWidth = 2.dp)
+                            ) {
+                                Text("离开", color = Color.White.copy(alpha = 0.8f))
+                            }
                         }
                     }
                 }
