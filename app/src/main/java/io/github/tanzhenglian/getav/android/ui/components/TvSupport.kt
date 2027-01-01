@@ -34,6 +34,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.ProvideTextStyle
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -344,6 +345,21 @@ fun TvDialogTextButton(
     enabled: Boolean = true,
     isDestructive: Boolean = false
 ) {
+    // 非电视设备保持原生 Material3 TextButton 与水波纹交互，与电视端完全隔离
+    if (!rememberIsTvDevice()) {
+        TextButton(
+            onClick = onClick,
+            enabled = enabled,
+            modifier = modifier
+        ) {
+            Text(
+                text = text,
+                color = if (isDestructive) MaterialTheme.colorScheme.error else Color.Unspecified
+            )
+        }
+        return
+    }
+
     val interactionSource = remember { MutableInteractionSource() }
     val interactionFocused by interactionSource.collectIsFocusedAsState()
     var eventFocused by remember { mutableStateOf(false) }
@@ -444,16 +460,52 @@ enum class TvPlayerRemoteAction {
  */
 object TvRemoteKeyDecisions {
     /**
-     * 四段式遥控器长按快进/快退步长：
-     * - 点按（repeat 0..3）：10 秒
-     * - 短按住（repeat 4..9）：30 秒
-     * - 持续按住（repeat 10..17）：2 分钟（120 秒）
-     * - 长时间按住（repeat >= 18）：5 分钟（300 秒）
+     * 电视端小窗态仅在播放器容器自身获得焦点（非子按钮聚焦）且已进入原生播放态时，
+     * 才允许确认键直接一键进全屏，避免拦截“重新载入/站点确认/控栏按钮”的确认键。
+     */
+    fun shouldEnterFullscreenOnOk(
+        isTv: Boolean,
+        isFullscreen: Boolean,
+        playerContainerSelfFocused: Boolean,
+        isNativeMode: Boolean,
+        keyCode: Int
+    ): Boolean = isTv && !isFullscreen && playerContainerSelfFocused && isNativeMode &&
+        (keyCode == KeyEvent.KEYCODE_DPAD_CENTER ||
+            keyCode == KeyEvent.KEYCODE_ENTER ||
+            keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER)
+
+    /**
+     * 仅全屏且控栏隐藏时才主动把焦点拉回播放器容器，避免小窗控栏自动隐藏时抢走详情页焦点。
+     */
+    fun shouldRequestPlayerContainerFocus(
+        isTv: Boolean,
+        isFullscreen: Boolean,
+        overlayVisible: Boolean,
+        isNativeMode: Boolean
+    ): Boolean = isTv && isFullscreen && !overlayVisible && isNativeMode
+
+    /**
+     * 长按快进 repeat 节流：首次点按（repeatCount == 0）零延迟响应；
+     * 连续长按 repeat 事件至少间隔 minRepeatIntervalMs 才触发步进，避免高频遥控器瞬间飞过几十分钟。
+     */
+    fun shouldConsumeRepeatSkip(
+        repeatCount: Int,
+        nowMs: Long,
+        lastTriggerMs: Long,
+        minRepeatIntervalMs: Long = 220L
+    ): Boolean = repeatCount <= 0 || (nowMs - lastTriggerMs) >= minRepeatIntervalMs
+
+    /**
+     * 四段式遥控器长按快进/快退步长（配合 220ms repeat 节流，兼顾 2-4 小时大片快进与可控刹车）：
+     * - 点按（repeat 0..4）：10 秒
+     * - 短按住（repeat 5..11）：30 秒
+     * - 持续按住（repeat 12..21）：1 分钟（60 秒）
+     * - 长时间按住（repeat >= 22）：2 分钟（120 秒）
      */
     fun computeSkipStepSeconds(repeatCount: Int): Int = when {
-        repeatCount >= 18 -> 300
-        repeatCount >= 10 -> 120
-        repeatCount >= 4 -> 30
+        repeatCount >= 22 -> 120
+        repeatCount >= 12 -> 60
+        repeatCount >= 5 -> 30
         else -> 10
     }
 

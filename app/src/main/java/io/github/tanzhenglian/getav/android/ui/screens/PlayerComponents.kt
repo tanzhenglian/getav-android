@@ -70,6 +70,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -80,6 +81,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.KeyEventType
@@ -204,6 +206,8 @@ fun InlinePlayerStage(
     val isTvMinimalFullscreen = isTv && isFullscreen
     val playerFocusRequester = remember { FocusRequester() }
     val tvOverlayPlayFocusRequester = remember { FocusRequester() }
+    var playerSelfFocused by remember { mutableStateOf(false) }
+    var lastRemoteSkipMs by remember { mutableLongStateOf(0L) }
     var controlsVisible by remember { mutableStateOf(!isTvMinimalFullscreen) }
     var hideJob by remember { mutableStateOf<Job?>(null) }
     var scrubValue by remember { mutableStateOf<Double?>(null) }
@@ -270,7 +274,14 @@ fun InlinePlayerStage(
         if (isTvMinimalFullscreen && showOverlay) {
             delay(60L)
             runCatching { tvOverlayPlayFocusRequester.requestFocus() }
-        } else if (isFullscreen || !showOverlay) {
+        } else if (
+            TvRemoteKeyDecisions.shouldRequestPlayerContainerFocus(
+                isTv = isTv,
+                isFullscreen = isFullscreen,
+                overlayVisible = showOverlay,
+                isNativeMode = mode == PlaybackMode.Native
+            )
+        ) {
             runCatching { playerFocusRequester.requestFocus() }
         }
     }
@@ -295,11 +306,14 @@ fun InlinePlayerStage(
                     return@onPreviewKeyEvent false
                 }
                 val nativeKeyCode = keyEvent.nativeKeyEvent.keyCode
-                // 电视端在详情页小窗上按确定键直接进入全屏，一键放大最省事
-                if (isTv && !isFullscreen &&
-                    (nativeKeyCode == KeyEvent.KEYCODE_DPAD_CENTER ||
-                        nativeKeyCode == KeyEvent.KEYCODE_ENTER ||
-                        nativeKeyCode == KeyEvent.KEYCODE_NUMPAD_ENTER)
+                // 电视端小窗态仅当播放器容器自身聚焦且已进入原生播放态时，确认键直接一键进全屏（不抢子按钮事件）
+                if (TvRemoteKeyDecisions.shouldEnterFullscreenOnOk(
+                        isTv = isTv,
+                        isFullscreen = isFullscreen,
+                        playerContainerSelfFocused = playerSelfFocused,
+                        isNativeMode = mode == PlaybackMode.Native,
+                        keyCode = nativeKeyCode
+                    )
                 ) {
                     onToggleFullscreen()
                     return@onPreviewKeyEvent true
@@ -334,13 +348,23 @@ fun InlinePlayerStage(
                         true
                     }
                     TvPlayerRemoteAction.SKIP_BACKWARD -> {
-                        val step = TvRemoteKeyDecisions.computeSkipStepSeconds(keyEvent.nativeKeyEvent.repeatCount)
-                        triggerSkip(-step, showFeedback = true)
+                        val repeat = keyEvent.nativeKeyEvent.repeatCount
+                        val now = System.currentTimeMillis()
+                        if (TvRemoteKeyDecisions.shouldConsumeRepeatSkip(repeat, now, lastRemoteSkipMs)) {
+                            lastRemoteSkipMs = now
+                            val step = TvRemoteKeyDecisions.computeSkipStepSeconds(repeat)
+                            triggerSkip(-step, showFeedback = true)
+                        }
                         true
                     }
                     TvPlayerRemoteAction.SKIP_FORWARD -> {
-                        val step = TvRemoteKeyDecisions.computeSkipStepSeconds(keyEvent.nativeKeyEvent.repeatCount)
-                        triggerSkip(step, showFeedback = true)
+                        val repeat = keyEvent.nativeKeyEvent.repeatCount
+                        val now = System.currentTimeMillis()
+                        if (TvRemoteKeyDecisions.shouldConsumeRepeatSkip(repeat, now, lastRemoteSkipMs)) {
+                            lastRemoteSkipMs = now
+                            val step = TvRemoteKeyDecisions.computeSkipStepSeconds(repeat)
+                            triggerSkip(step, showFeedback = true)
+                        }
                         true
                     }
                     TvPlayerRemoteAction.SHOW_CONTROLS -> {
@@ -356,6 +380,11 @@ fun InlinePlayerStage(
                 borderWidth = if (isFullscreen) 0.dp else 2.5.dp,
                 focusedContainerAlpha = 0f
             )
+            .onFocusChanged { state ->
+                if (playerSelfFocused != state.isFocused) {
+                    playerSelfFocused = state.isFocused
+                }
+            }
             .focusable()
     ) {
         if (mode == PlaybackMode.Loading && hasWebView) {
