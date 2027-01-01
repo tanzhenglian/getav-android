@@ -12,6 +12,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -61,6 +62,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.media3.common.MediaItem
@@ -98,6 +100,17 @@ fun ShimmerBox(modifier: Modifier = Modifier) {
         label = "shimmerAlpha"
     )
     Box(modifier = modifier.background(Color.White.copy(alpha = alpha)))
+}
+
+/** 首页及电视端所有电影卡片网格共用的内容边距。 */
+internal val homeFilmGridPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp)
+
+/** 按网格可用宽度计算列数，电视端沿用首页的四列条件。 */
+internal fun filmGridColumns(width: Dp, isTv: Boolean): Int = when {
+    isTv && width >= 780.dp -> 4
+    width >= 900.dp -> 4
+    width >= 600.dp -> 3
+    else -> 2
 }
 
 @Composable
@@ -157,6 +170,7 @@ fun CoverImage(
                                 modifier = Modifier
                                     .clip(CircleShape)
                                     .background(Color.Black.copy(alpha = 0.58f))
+                                    .tvActionFocus(CircleShape)
                                     .combinedClickable(onClick = { retryKey++ })
                                     .padding(horizontal = 9.dp, vertical = 5.dp),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -478,6 +492,7 @@ fun FilmTile(
             onDismissRequest = { menuExpanded = false }
         ) {
             DropdownMenuItem(
+                modifier = Modifier.tvActionFocus(),
                 text = { Text("查看详情") },
                 leadingIcon = { Icon(Icons.Default.Info, contentDescription = null) },
                 onClick = {
@@ -487,6 +502,7 @@ fun FilmTile(
             )
             if (previewsEnabled) {
                 DropdownMenuItem(
+                    modifier = Modifier.tvActionFocus(),
                     text = { Text(if (isPreviewing) "停止预览" else "预览影片") },
                     leadingIcon = {
                         Icon(
@@ -501,6 +517,7 @@ fun FilmTile(
                 )
             }
             DropdownMenuItem(
+                modifier = Modifier.tvActionFocus(),
                 text = { Text(if (isFavorite) "取消收藏" else "收藏影片") },
                 leadingIcon = {
                     Icon(

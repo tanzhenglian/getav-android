@@ -570,6 +570,7 @@ fun FilmListingFilterBar(
                         border = if (selected) BorderStroke(1.dp, Rose.copy(alpha = 0.55f)) else null,
                         modifier = Modifier
                             .clip(CircleShape)
+                            .tvActionFocus(CircleShape)
                             .clickable {
                                 if (!selected) {
                                     onUpdateState(state.copy(subMode = option.value))

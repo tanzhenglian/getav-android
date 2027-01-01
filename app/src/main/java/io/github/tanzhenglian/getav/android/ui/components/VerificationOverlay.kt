@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.AssistChipDefaults
@@ -489,13 +490,13 @@ fun DomainDirectoryOverlay(
                         color = Color.White.copy(alpha = 0.65f)
                     )
                 }
-                TextButton(onClick = {
+                TextButton(modifier = Modifier.tvActionFocus(), onClick = {
                     syncedOnce = false
                     session.open(ignoreCache = true)
                 }) {
                     Text("刷新", color = Rose)
                 }
-                TextButton(onClick = onDismiss) {
+                TextButton(modifier = Modifier.tvActionFocus(), onClick = onDismiss) {
                     Text("完成", color = Color.White.copy(alpha = 0.85f))
                 }
             }
@@ -514,6 +515,7 @@ fun DomainDirectoryOverlay(
                         val tag = if (domain.label.isNotEmpty()) " (${domain.label})" else ""
                         AssistChip(
                             onClick = { onManualSelectDomain(domain.host) },
+                            modifier = Modifier.tvActionFocus(),
                             label = {
                                 Text(
                                     text = "${domain.host}$tag",
@@ -603,12 +605,13 @@ fun FilmAccessConfirmationOverlay(
                     .padding(horizontal = 14.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                TextButton(onClick = onDismiss) {
+                TextButton(modifier = Modifier.tvActionFocus(), onClick = onDismiss) {
                     Text("关闭", color = Color.White.copy(alpha = 0.75f))
                 }
                 Spacer(modifier = Modifier.weight(1f))
                 Button(
                     onClick = onResume,
+                    modifier = Modifier.tvActionFocus(CircleShape),
                     colors = ButtonDefaults.buttonColors(containerColor = Rose, contentColor = Color(0xFF2A0014))
                 ) {
                     Text("完成并续播")

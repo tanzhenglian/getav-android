@@ -99,12 +99,16 @@ import io.github.tanzhenglian.getav.android.model.FilmMetadata
 import io.github.tanzhenglian.getav.android.ui.components.CenteredVerificationOverlay
 import io.github.tanzhenglian.getav.android.ui.components.FilmAccessConfirmationOverlay
 import io.github.tanzhenglian.getav.android.ui.components.FilmTile
+import io.github.tanzhenglian.getav.android.ui.components.filmGridColumns
+import io.github.tanzhenglian.getav.android.ui.components.homeFilmGridPadding
 import io.github.tanzhenglian.getav.android.ui.components.ShimmerBox
 import io.github.tanzhenglian.getav.android.ui.components.TvDialogTextButton
 import io.github.tanzhenglian.getav.android.ui.components.TvSafeAlertDialog
 import io.github.tanzhenglian.getav.android.ui.components.TvSafePullToRefreshBox
 import io.github.tanzhenglian.getav.android.ui.components.WebViewContainer
 import io.github.tanzhenglian.getav.android.ui.components.rememberIsTvDevice
+import io.github.tanzhenglian.getav.android.ui.components.TvRetryButton
+import io.github.tanzhenglian.getav.android.ui.components.tvActionFocus
 import io.github.tanzhenglian.getav.android.ui.components.tvFocusHighlight
 import io.github.tanzhenglian.getav.android.ui.theme.Ink
 import io.github.tanzhenglian.getav.android.ui.theme.InkCard
@@ -817,14 +821,10 @@ private fun DetailContentScroll(
         modifier = modifier.background(Ink)
     ) {
         BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-            val columns = when {
-                maxWidth >= 900.dp -> 4
-                maxWidth >= 600.dp -> 3
-                else -> 2
-            }
+            val columns = filmGridColumns(maxWidth, isTv)
             LazyVerticalGrid(
                 columns = GridCells.Fixed(columns),
-                contentPadding = PaddingValues(16.dp),
+                contentPadding = if (isTv) homeFilmGridPadding else PaddingValues(16.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
                 modifier = Modifier.fillMaxSize()
@@ -1013,10 +1013,10 @@ private fun DetailContentScroll(
                                         modifier = Modifier.size(16.dp)
                                     )
                                     Text(
-                                        text = if (isFavorite) "已收藏" else "收藏",
+                                        text = "收藏",
                                         fontSize = 13.sp,
                                         fontWeight = FontWeight.Medium,
-                                        color = if (isFavorite) Rose else Color.White
+                                        color = Color.White
                                     )
                                 }
                             }
@@ -1026,6 +1026,7 @@ private fun DetailContentScroll(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .tvActionFocus()
                                 .clickable(onClick = onToggleTitle),
                             verticalAlignment = Alignment.Top
                         ) {
@@ -1082,7 +1083,7 @@ private fun DetailContentScroll(
                                 }
                             }
                             CatalogState.Website -> {
-                                OutlinedButton(onClick = onOpenVerification) {
+                                OutlinedButton(modifier = Modifier.tvActionFocus(CircleShape), onClick = onOpenVerification) {
                                     Text("前往站点完成验证")
                                 }
                             }
@@ -1097,13 +1098,17 @@ private fun DetailContentScroll(
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         modifier = Modifier.weight(1f, fill = false)
                                     )
-                                    Text(
-                                        text = "重试",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = Rose,
-                                        modifier = Modifier.clickable(onClick = onRetryDetail)
-                                    )
+                                    if (isTv) {
+                                        TvRetryButton(onClick = onRetryDetail, text = "重试")
+                                    } else {
+                                        Text(
+                                            text = "重试",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = Rose,
+                                            modifier = Modifier.clickable(onClick = onRetryDetail)
+                                        )
+                                    }
                                 }
                             }
                             CatalogState.Ready -> Unit

@@ -4,6 +4,16 @@ import android.app.Activity
 import android.content.pm.ActivityInfo
 import android.view.KeyEvent
 import android.view.ViewGroup
+import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.platform.LocalDensity
+import io.github.tanzhenglian.getav.android.ui.components.LocalTvModalOverlayController
+import io.github.tanzhenglian.getav.android.ui.components.TvModalFocusRestoreEffect
 import androidx.activity.compose.BackHandler
 import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedVisibility
@@ -38,6 +48,8 @@ import androidx.compose.material.icons.filled.Cast
 import androidx.compose.material.icons.filled.CastConnected
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.FastForward
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.Forward10
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.FullscreenExit
@@ -64,6 +76,8 @@ import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -114,6 +128,8 @@ import io.github.tanzhenglian.getav.android.ui.components.TvSafeAlertDialog
 import io.github.tanzhenglian.getav.android.ui.components.TvRemoteKeyDecisions
 import io.github.tanzhenglian.getav.android.ui.components.WebViewContainer
 import io.github.tanzhenglian.getav.android.ui.components.rememberIsTvDevice
+import io.github.tanzhenglian.getav.android.ui.components.TvRetryButton
+import io.github.tanzhenglian.getav.android.ui.components.tvActionFocus
 import io.github.tanzhenglian.getav.android.ui.components.tvFocusHighlight
 import io.github.tanzhenglian.getav.android.ui.theme.InkCard
 import io.github.tanzhenglian.getav.android.ui.theme.Rose
@@ -242,7 +258,7 @@ fun InlinePlayerStage(
     fun scheduleAutoHide() {
         cancelAutoHide()
         if ((!playing && !buffering) || mode != PlaybackMode.Native || scrubValue != null ||
-            (isTvMinimalFullscreen && jumpDialogOpen)
+            (isTvMinimalFullscreen && (jumpDialogOpen || qualityMenuOpen || speedMenuOpen))
         ) return
         hideJob = coroutineScope.launch {
             delay(3500L)
@@ -616,11 +632,15 @@ fun InlinePlayerStage(
                                 Text("前往站点确认")
                             }
                         }
-                        OutlinedButton(
-                            onClick = { session.reloadFilm() },
-                            modifier = Modifier.tvFocusHighlight(shape = CircleShape, borderWidth = 2.dp)
-                        ) {
-                            Text("重新载入", color = Color.White)
+                        if (isTv) {
+                            TvRetryButton(onClick = { session.reloadFilm() })
+                        } else {
+                            OutlinedButton(
+                                onClick = { session.reloadFilm() },
+                                modifier = Modifier.tvFocusHighlight(shape = CircleShape, borderWidth = 2.dp)
+                            ) {
+                                Text("重新载入", color = Color.White)
+                            }
                         }
                     }
                 }
@@ -787,11 +807,9 @@ fun InlinePlayerStage(
                             )
 
                             if (onToggleFavorite != null) {
-                                Text(
-                                    text = if (isFavorite) "已收藏" else "收藏",
-                                    color = if (isFavorite) Rose else Color.White,
-                                    fontSize = 14.sp,
-                                    fontWeight = FontWeight.Medium,
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(8.dp))
                                         .background(Color.White.copy(alpha = 0.12f))
@@ -801,32 +819,49 @@ fun InlinePlayerStage(
                                             scheduleAutoHide()
                                         }
                                         .padding(horizontal = 14.dp, vertical = 7.dp)
-                                )
+                                ) {
+                                    Icon(
+                                        imageVector = if (isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                                        contentDescription = null,
+                                        tint = if (isFavorite) Rose else Color.White,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Text(
+                                        text = "收藏",
+                                        color = Color.White,
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1
+                                    )
+                                }
                             }
 
                             Box {
+                                val trigger = remember { FocusRequester() }
                                 Text(
                                     text = qualityBadgeLabel,
                                     color = Color.White,
                                     fontSize = 14.sp,
                                     fontWeight = FontWeight.Medium,
                                     modifier = Modifier
+                                        .focusRequester(trigger)
                                         .clip(RoundedCornerShape(8.dp))
                                         .background(Color.White.copy(alpha = 0.12f))
                                         .tvFocusHighlight(shape = RoundedCornerShape(8.dp), borderWidth = 2.dp)
                                         .clickable {
+                                            controlsVisible = true
                                             cancelAutoHide()
                                             qualityMenuOpen = true
                                         }
                                         .padding(horizontal = 14.dp, vertical = 7.dp)
                                 )
-                                DropdownMenu(
+                                TvPlayerMenu(
+                                    trigger = trigger,
                                     expanded = qualityMenuOpen,
                                     onDismissRequest = {
                                         qualityMenuOpen = false
                                         scheduleAutoHide()
                                     },
-                                    containerColor = InkCard,
                                     modifier = Modifier
                                         .widthIn(min = 96.dp, max = 132.dp)
                                         .heightIn(max = 220.dp)
@@ -867,31 +902,36 @@ fun InlinePlayerStage(
                             }
 
                             Box {
+                                val trigger = remember { FocusRequester() }
                                 Text(
                                     text = PlayerPreferences.rateLabel(rate),
                                     color = Color.White,
                                     fontSize = 14.sp,
                                     fontWeight = FontWeight.Medium,
                                     modifier = Modifier
+                                        .focusRequester(trigger)
                                         .clip(RoundedCornerShape(8.dp))
                                         .background(Color.White.copy(alpha = 0.12f))
                                         .tvFocusHighlight(shape = RoundedCornerShape(8.dp), borderWidth = 2.dp)
                                         .clickable {
+                                            controlsVisible = true
                                             cancelAutoHide()
                                             speedMenuOpen = true
                                         }
                                         .padding(horizontal = 14.dp, vertical = 7.dp)
                                 )
-                                DropdownMenu(
+                                TvPlayerMenu(
+                                    trigger = trigger,
                                     expanded = speedMenuOpen,
                                     onDismissRequest = {
                                         speedMenuOpen = false
                                         scheduleAutoHide()
                                     },
-                                    containerColor = InkCard
+                                    modifier = Modifier.width(112.dp)
                                 ) {
                                     PlayerPreferences.rates.forEach { option ->
                                         DropdownMenuItem(
+                                            modifier = Modifier.tvActionFocus(),
                                             text = { Text(PlayerPreferences.rateLabel(option)) },
                                             trailingIcon = if (option == rate) {
                                                 { Icon(Icons.Default.Check, contentDescription = null, tint = Rose) }
@@ -1022,6 +1062,7 @@ fun InlinePlayerStage(
                             onDismissRequest = { optionsMenuOpen = false }
                         ) {
                             DropdownMenuItem(
+                                modifier = Modifier.tvActionFocus(),
                                 text = { Text("播放速度（${PlayerPreferences.rateLabel(rate)}）") },
                                 leadingIcon = { Icon(Icons.Default.Speed, contentDescription = null) },
                                 onClick = {
@@ -1030,6 +1071,7 @@ fun InlinePlayerStage(
                                 }
                             )
                             DropdownMenuItem(
+                                modifier = Modifier.tvActionFocus(),
                                 text = { Text("重新载入影片") },
                                 leadingIcon = { Icon(Icons.Default.Refresh, contentDescription = null) },
                                 onClick = {
@@ -1044,6 +1086,7 @@ fun InlinePlayerStage(
                         ) {
                             PlayerPreferences.rates.forEach { option ->
                                 DropdownMenuItem(
+                                    modifier = Modifier.tvActionFocus(),
                                     text = { Text(PlayerPreferences.rateLabel(option)) },
                                     trailingIcon = if (option == rate) {
                                         { Icon(Icons.Default.Check, contentDescription = null, tint = Rose) }
@@ -1584,6 +1627,57 @@ private fun TimeStepperColumn(
             onClick = onDecrement,
             modifier = Modifier.tvFocusHighlight(shape = CircleShape, borderWidth = 2.dp)
         ) { Text("−") }
+    }
+}
+
+/** 电视全屏菜单在主窗口内显示在按钮上方，避免新窗口抢占按键。关闭后恢复按钮焦点。 */
+@Composable
+private fun BoxScope.TvPlayerMenu(
+    trigger: FocusRequester,
+    expanded: Boolean,
+    onDismissRequest: () -> Unit,
+    modifier: Modifier,
+    content: @Composable () -> Unit
+) {
+    var pending by remember { mutableStateOf<FocusRequester?>(null) }
+    TvModalFocusRestoreEffect(pending, expanded) { pending = null }
+    if (!expanded) return
+    val controller = checkNotNull(LocalTvModalOverlayController.current)
+    val key = remember { Any() }
+    val menuFocus = remember { FocusRequester() }
+    var anchor by remember { mutableStateOf<Offset?>(null) }
+    Spacer(Modifier.matchParentSize().onGloballyPositioned { anchor = it.positionInRoot() })
+    val position = anchor ?: return
+    val density = LocalDensity.current
+    val left = with(density) { position.x.toDp() }
+    val top = with(density) { position.y.toDp() }
+    val currentContent by rememberUpdatedState(content)
+    val dismiss by rememberUpdatedState(onDismissRequest)
+    val overlay: @Composable () -> Unit = {
+        BackHandler(onBack = dismiss)
+        Box(
+            Modifier.fillMaxWidth().padding(start = left).height(top),
+            contentAlignment = Alignment.BottomStart
+        ) {
+            Column(
+                modifier.clip(RoundedCornerShape(6.dp)).background(InkCard)
+                    .focusRequester(menuFocus).focusGroup()
+                    .verticalScroll(rememberScrollState()).padding(vertical = 8.dp)
+            ) {
+                currentContent()
+            }
+        }
+        LaunchedEffect(key) {
+            withFrameNanos { }
+            menuFocus.requestFocus()
+        }
+    }
+    DisposableEffect(key, position, density) {
+        controller.upsert(key, overlay)
+        onDispose {
+            controller.remove(key)
+            pending = trigger
+        }
     }
 }
 
