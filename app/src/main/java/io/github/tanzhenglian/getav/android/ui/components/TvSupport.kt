@@ -100,6 +100,9 @@ enum class TvPlayerRemoteAction {
  * - 控栏展开时：保留方向键给系统焦点系统切换画质/倍速/全屏等按钮，专用媒体键始终生效。
  */
 object TvRemoteKeyDecisions {
+    fun computeSkipStepSeconds(repeatCount: Int): Int =
+        if (repeatCount >= 4) 30 else 10
+
     fun resolvePlayerAction(
         keyCode: Int,
         overlayVisible: Boolean,

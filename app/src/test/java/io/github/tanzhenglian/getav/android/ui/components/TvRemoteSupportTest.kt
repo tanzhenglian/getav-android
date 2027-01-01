@@ -105,4 +105,12 @@ class TvRemoteSupportTest {
             )
         )
     }
+
+    @Test
+    fun longHoldAcceleratesSkipStepFrom10sTo30s() {
+        assertEquals(10, TvRemoteKeyDecisions.computeSkipStepSeconds(0))
+        assertEquals(10, TvRemoteKeyDecisions.computeSkipStepSeconds(3))
+        assertEquals(30, TvRemoteKeyDecisions.computeSkipStepSeconds(4))
+        assertEquals(30, TvRemoteKeyDecisions.computeSkipStepSeconds(12))
+    }
 }

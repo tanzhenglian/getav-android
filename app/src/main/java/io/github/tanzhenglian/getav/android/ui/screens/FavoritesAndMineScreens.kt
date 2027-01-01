@@ -317,21 +317,23 @@ fun MineScreen(
                 }
             }
 
-            item(key = "sec_browse") {
-                MineSectionHeader("浏览偏好")
-                MineCard {
-                    MineSwitchRow(
-                        label = "显示卡片预览按钮",
-                        checked = cardPreviews,
-                        onCheckedChange = { library.setCardPreviews(it) }
+            if (!isTv) {
+                item(key = "sec_browse") {
+                    MineSectionHeader("浏览偏好")
+                    MineCard {
+                        MineSwitchRow(
+                            label = "显示卡片预览按钮",
+                            checked = cardPreviews,
+                            onCheckedChange = { library.setCardPreviews(it) }
+                        )
+                    }
+                    Text(
+                        text = "轻点卡片直接进入详情；开启后可在封面右上角点击独立按钮静音预览。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 6.dp, start = 4.dp, end = 4.dp)
                     )
                 }
-                Text(
-                    text = "轻点卡片直接进入详情；开启后可在封面右上角点击独立按钮静音预览。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(top = 6.dp, start = 4.dp, end = 4.dp)
-                )
             }
 
             item(key = "sec_playback") {

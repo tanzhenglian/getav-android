@@ -610,8 +610,10 @@ fun SortUnderlineTab(
 ) {
     Column(
         modifier = modifier
+            .clip(RoundedCornerShape(8.dp))
+            .tvFocusHighlight(shape = RoundedCornerShape(8.dp), borderWidth = 2.dp)
             .clickable(onClick = onClick)
-            .padding(top = 6.dp),
+            .padding(horizontal = 6.dp, vertical = 6.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Text(
@@ -645,6 +647,7 @@ fun FilterTriggerButton(
         modifier = modifier
             .padding(bottom = 4.dp)
             .clip(CircleShape)
+            .tvFocusHighlight(shape = CircleShape, borderWidth = 2.dp)
             .clickable(onClick = onClick)
     ) {
         Row(
@@ -706,6 +709,7 @@ fun ActiveFilterChipsRow(
                 shape = CircleShape,
                 modifier = Modifier
                     .clip(CircleShape)
+                    .tvFocusHighlight(shape = CircleShape, borderWidth = 2.dp)
                     .clickable { onRemoveChip(chip.id) }
             ) {
                 Row(
@@ -734,6 +738,7 @@ fun ActiveFilterChipsRow(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier
                 .clip(CircleShape)
+                .tvFocusHighlight(shape = CircleShape, borderWidth = 2.dp)
                 .clickable(onClick = onClearAll)
                 .padding(horizontal = 8.dp, vertical = 4.dp)
         )

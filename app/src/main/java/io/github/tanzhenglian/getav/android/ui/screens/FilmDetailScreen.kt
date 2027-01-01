@@ -462,6 +462,8 @@ fun FilmDetailScreen(
                 onToggleFullscreen = { isFullscreen = false },
                 onShowJump = { showJumpDialog = true },
                 onConfirmSite = { confirmingSite = true },
+                isFavorite = isFavorite,
+                onToggleFavorite = { library.toggleFavorite(film) },
                 castState = castState,
                 onOpenCastPicker = if (isTv) null else ::openCastPicker,
                 onCastTogglePlayPause = { castManager.togglePlayPause() },

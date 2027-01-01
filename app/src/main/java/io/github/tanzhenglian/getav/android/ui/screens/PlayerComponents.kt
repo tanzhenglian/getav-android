@@ -173,6 +173,8 @@ fun InlinePlayerStage(
     onToggleFullscreen: () -> Unit,
     onShowJump: () -> Unit,
     onConfirmSite: () -> Unit,
+    isFavorite: Boolean = false,
+    onToggleFavorite: (() -> Unit)? = null,
     castState: TvCastState = TvCastState(),
     onOpenCastPicker: (() -> Unit)? = null,
     onCastTogglePlayPause: () -> Unit = {},
@@ -320,11 +322,13 @@ fun InlinePlayerStage(
                         true
                     }
                     TvPlayerRemoteAction.SKIP_BACKWARD -> {
-                        triggerSkip(-10, showFeedback = true)
+                        val step = TvRemoteKeyDecisions.computeSkipStepSeconds(keyEvent.nativeKeyEvent.repeatCount)
+                        triggerSkip(-step, showFeedback = true)
                         true
                     }
                     TvPlayerRemoteAction.SKIP_FORWARD -> {
-                        triggerSkip(10, showFeedback = true)
+                        val step = TvRemoteKeyDecisions.computeSkipStepSeconds(keyEvent.nativeKeyEvent.repeatCount)
+                        triggerSkip(step, showFeedback = true)
                         true
                     }
                     TvPlayerRemoteAction.SHOW_CONTROLS -> {
@@ -437,7 +441,7 @@ fun InlinePlayerStage(
                     modifier = Modifier.size(16.dp)
                 )
                 Text(
-                    text = if (delta < 0) "后退 10 秒" else "快进 10 秒",
+                    text = if (delta < 0) "后退 ${-delta} 秒" else "快进 $delta 秒",
                     color = Color.White,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold
@@ -655,7 +659,7 @@ fun InlinePlayerStage(
                                 fontFamily = FontFamily.Monospace
                             )
                             Text(
-                                text = "· 左右键 ±10 秒 · 返回退出全屏",
+                                text = "· 左右键快进(长按加速) · 返回退出全屏",
                                 color = Color.White.copy(alpha = 0.58f),
                                 fontSize = 12.sp
                             )
@@ -679,6 +683,24 @@ fun InlinePlayerStage(
                                     }
                                     .padding(horizontal = 14.dp, vertical = 7.dp)
                             )
+
+                            if (onToggleFavorite != null) {
+                                Text(
+                                    text = if (isFavorite) "已收藏" else "收藏",
+                                    color = if (isFavorite) Rose else Color.White,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(Color.White.copy(alpha = 0.12f))
+                                        .tvFocusHighlight(shape = RoundedCornerShape(8.dp), borderWidth = 2.dp)
+                                        .clickable {
+                                            onToggleFavorite()
+                                            scheduleAutoHide()
+                                        }
+                                        .padding(horizontal = 14.dp, vertical = 7.dp)
+                                )
+                            }
 
                             Box {
                                 Text(
