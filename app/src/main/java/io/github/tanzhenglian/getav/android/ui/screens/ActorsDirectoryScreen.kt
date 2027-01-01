@@ -66,7 +66,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
-import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -126,6 +125,7 @@ import io.github.tanzhenglian.getav.android.model.CatalogPage
 import io.github.tanzhenglian.getav.android.ui.components.ActiveFilterChipsRow
 import io.github.tanzhenglian.getav.android.ui.components.CenteredVerificationOverlay
 import io.github.tanzhenglian.getav.android.ui.components.EmptyStateView
+import io.github.tanzhenglian.getav.android.ui.components.TvSafePullToRefreshBox
 import io.github.tanzhenglian.getav.android.ui.components.tvFocusHighlight
 import io.github.tanzhenglian.getav.android.ui.components.FilterOptionGroup
 import io.github.tanzhenglian.getav.android.ui.components.FilterOptionPill
@@ -685,7 +685,7 @@ private fun ActorStandardFeedArea(
             )
         }
         else -> {
-            PullToRefreshBox(
+            TvSafePullToRefreshBox(
                 isRefreshing = isPullRefreshing,
                 onRefresh = onPullRefresh,
                 modifier = Modifier.fillMaxSize()
@@ -810,7 +810,7 @@ private fun ActorAlphabetArea(
             }
 
             Box(modifier = Modifier.fillMaxSize()) {
-                PullToRefreshBox(
+                TvSafePullToRefreshBox(
                     isRefreshing = isPullRefreshing,
                     onRefresh = onPullRefresh,
                     modifier = Modifier.fillMaxSize()

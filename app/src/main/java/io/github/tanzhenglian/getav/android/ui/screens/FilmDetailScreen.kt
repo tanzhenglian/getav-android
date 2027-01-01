@@ -57,7 +57,6 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -102,6 +101,7 @@ import io.github.tanzhenglian.getav.android.ui.components.CenteredVerificationOv
 import io.github.tanzhenglian.getav.android.ui.components.FilmAccessConfirmationOverlay
 import io.github.tanzhenglian.getav.android.ui.components.FilmTile
 import io.github.tanzhenglian.getav.android.ui.components.ShimmerBox
+import io.github.tanzhenglian.getav.android.ui.components.TvSafePullToRefreshBox
 import io.github.tanzhenglian.getav.android.ui.components.WebViewContainer
 import io.github.tanzhenglian.getav.android.ui.components.rememberIsTvDevice
 import io.github.tanzhenglian.getav.android.ui.components.tvFocusHighlight
@@ -809,7 +809,7 @@ private fun DetailContentScroll(
     onOpenDetail: (Film) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    PullToRefreshBox(
+    TvSafePullToRefreshBox(
         isRefreshing = isRefreshing,
         onRefresh = onRefresh,
         modifier = modifier.background(Ink)

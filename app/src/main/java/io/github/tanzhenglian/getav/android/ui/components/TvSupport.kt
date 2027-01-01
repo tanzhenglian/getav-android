@@ -9,7 +9,11 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -45,6 +49,30 @@ fun isTvDevice(context: Context): Boolean {
 fun rememberIsTvDevice(): Boolean {
     val context = LocalContext.current
     return remember(context) { isTvDevice(context) }
+}
+
+/**
+ * 电视端自动跳过下拉刷新手势容器，避免无触屏电视上方向键滚动误触发并浮留圆形刷新图标；
+ * 手机和平板端仍保持原生 PullToRefreshBox 下拉刷新。
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun TvSafePullToRefreshBox(
+    isRefreshing: Boolean,
+    onRefresh: () -> Unit,
+    modifier: Modifier = Modifier,
+    content: @Composable BoxScope.() -> Unit
+) {
+    if (rememberIsTvDevice()) {
+        Box(modifier = modifier, content = content)
+    } else {
+        PullToRefreshBox(
+            isRefreshing = isRefreshing,
+            onRefresh = onRefresh,
+            modifier = modifier,
+            content = content
+        )
+    }
 }
 
 /**

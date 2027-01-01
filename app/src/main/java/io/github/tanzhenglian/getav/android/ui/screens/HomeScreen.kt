@@ -39,7 +39,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
-import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -69,6 +68,7 @@ import io.github.tanzhenglian.getav.android.model.Film
 import io.github.tanzhenglian.getav.android.ui.components.CatalogContinuationFooter
 import io.github.tanzhenglian.getav.android.ui.components.CatalogSurface
 import io.github.tanzhenglian.getav.android.ui.components.FilmTile
+import io.github.tanzhenglian.getav.android.ui.components.TvSafePullToRefreshBox
 import io.github.tanzhenglian.getav.android.ui.components.rememberIsTvDevice
 import io.github.tanzhenglian.getav.android.ui.components.tvFocusHighlight
 import io.github.tanzhenglian.getav.android.ui.theme.HomeTopTint
@@ -193,7 +193,7 @@ fun HomeScreen(
                 .padding(innerPadding)
         ) {
             CatalogSurface(catalog = catalog, library = library) {
-                PullToRefreshBox(
+                TvSafePullToRefreshBox(
                     isRefreshing = isPullRefreshing,
                     onRefresh = {
                         coroutineScope.launch {
