@@ -197,8 +197,10 @@ fun InlinePlayerStage(
 
     val coroutineScope = rememberCoroutineScope()
     val isTv = rememberIsTvDevice()
+    val isTvMinimalFullscreen = isTv && isFullscreen
     val playerFocusRequester = remember { FocusRequester() }
-    var controlsVisible by remember { mutableStateOf(true) }
+    val tvOverlayPlayFocusRequester = remember { FocusRequester() }
+    var controlsVisible by remember { mutableStateOf(!isTvMinimalFullscreen) }
     var hideJob by remember { mutableStateOf<Job?>(null) }
     var scrubValue by remember { mutableStateOf<Double?>(null) }
     var skipFeedbackDelta by remember { mutableStateOf<Int?>(null) }
@@ -260,7 +262,11 @@ fun InlinePlayerStage(
     }
 
     LaunchedEffect(isTv, isFullscreen, showOverlay, mode) {
-        if (isTv && mode == PlaybackMode.Native && (isFullscreen || !showOverlay)) {
+        if (!isTv || mode != PlaybackMode.Native) return@LaunchedEffect
+        if (isTvMinimalFullscreen && showOverlay) {
+            delay(60L)
+            runCatching { tvOverlayPlayFocusRequester.requestFocus() }
+        } else if (isFullscreen || !showOverlay) {
             runCatching { playerFocusRequester.requestFocus() }
         }
     }
@@ -554,6 +560,247 @@ fun InlinePlayerStage(
             exit = fadeOut(),
             modifier = Modifier.fillMaxSize()
         ) {
+            if (isTvMinimalFullscreen && mode != PlaybackMode.Native) {
+                Box(modifier = Modifier.fillMaxSize()) {
+                    Text(
+                        text = film.title,
+                        color = Color.White,
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(horizontal = 28.dp, vertical = 18.dp)
+                    )
+                }
+            } else if (isTvMinimalFullscreen && mode == PlaybackMode.Native) {
+                // 电视极简全屏控栏：顶部仅片名，底部仅进度条 + 4 个单行焦点按钮（播放、清晰度、倍速、重载）
+                val shown = scrubValue ?: timeline.elapsed
+                val span = max(0.01, timeline.end - timeline.start)
+                val ratio = min(1.0, max(0.0, (shown - timeline.start) / span)).toFloat()
+                Box(modifier = Modifier.fillMaxSize()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(72.dp)
+                            .align(Alignment.TopCenter)
+                            .background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.72f), Color.Transparent)))
+                    )
+                    Text(
+                        text = film.title,
+                        color = Color.White,
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(horizontal = 28.dp, vertical = 18.dp)
+                    )
+
+                    if (!playing && !buffering) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.Center)
+                                .size(68.dp)
+                                .clip(CircleShape)
+                                .background(Color.Black.copy(alpha = 0.56f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = if (ended) Icons.Default.Replay else Icons.Default.PlayArrow,
+                                contentDescription = if (ended) "重新播放" else "已暂停",
+                                tint = Color.White,
+                                modifier = Modifier.size(38.dp)
+                            )
+                        }
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(132.dp)
+                            .align(Alignment.BottomCenter)
+                            .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.86f))))
+                    )
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .align(Alignment.BottomCenter)
+                            .padding(horizontal = 28.dp, vertical = 18.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(5.dp)
+                                .clip(RoundedCornerShape(3.dp))
+                                .background(Color.White.copy(alpha = 0.25f))
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth(ratio)
+                                    .fillMaxHeight()
+                                    .background(Rose)
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Text(
+                                text = "${PlayerPreferences.clock(shown)} / ${PlayerPreferences.clock(if (timeline.duration > 0) timeline.duration else timeline.end)}",
+                                color = Color.White.copy(alpha = 0.90f),
+                                fontSize = 14.sp,
+                                fontFamily = FontFamily.Monospace
+                            )
+                            Text(
+                                text = "· 左右键 ±10 秒 · 返回退出全屏",
+                                color = Color.White.copy(alpha = 0.58f),
+                                fontSize = 12.sp
+                            )
+                            Spacer(modifier = Modifier.weight(1f))
+
+                            Text(
+                                text = if (playing) "暂停" else "播放",
+                                color = Color.White,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier
+                                    .focusRequester(tvOverlayPlayFocusRequester)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(Color.White.copy(alpha = 0.12f))
+                                    .tvFocusHighlight(shape = RoundedCornerShape(8.dp), borderWidth = 2.dp)
+                                    .clickable {
+                                        session.togglePlayback()
+                                        if (session.playing.value || session.buffering.value) {
+                                            controlsVisible = false
+                                        }
+                                    }
+                                    .padding(horizontal = 14.dp, vertical = 7.dp)
+                            )
+
+                            Box {
+                                Text(
+                                    text = qualityBadgeLabel,
+                                    color = Color.White,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(Color.White.copy(alpha = 0.12f))
+                                        .tvFocusHighlight(shape = RoundedCornerShape(8.dp), borderWidth = 2.dp)
+                                        .clickable {
+                                            cancelAutoHide()
+                                            qualityMenuOpen = true
+                                        }
+                                        .padding(horizontal = 14.dp, vertical = 7.dp)
+                                )
+                                DropdownMenu(
+                                    expanded = qualityMenuOpen,
+                                    onDismissRequest = {
+                                        qualityMenuOpen = false
+                                        scheduleAutoHide()
+                                    },
+                                    containerColor = InkCard,
+                                    modifier = Modifier
+                                        .widthIn(min = 96.dp, max = 132.dp)
+                                        .heightIn(max = 220.dp)
+                                ) {
+                                    CompactMenuOptionRow(
+                                        label = "自动",
+                                        selected = selectedQuality == VideoQualitySelection.Auto,
+                                        onClick = {
+                                            qualityMenuOpen = false
+                                            session.selectVideoQuality(VideoQualitySelection.Auto)
+                                            scheduleAutoHide()
+                                        }
+                                    )
+                                    if (qualityOptions.size > 1) {
+                                        qualityOptions.forEach { option ->
+                                            CompactMenuOptionRow(
+                                                label = option.label,
+                                                selected = selectedQuality == option.selection,
+                                                onClick = {
+                                                    qualityMenuOpen = false
+                                                    session.selectVideoQuality(option.selection)
+                                                    scheduleAutoHide()
+                                                }
+                                            )
+                                        }
+                                    } else {
+                                        val singleLabel = activeVideoHeight?.let {
+                                            VideoQualityRules.resolutionLabel(it, 0)
+                                        } ?: "默认"
+                                        CompactMenuOptionRow(
+                                            label = singleLabel,
+                                            selected = false,
+                                            enabled = false,
+                                            onClick = {}
+                                        )
+                                    }
+                                }
+                            }
+
+                            Box {
+                                Text(
+                                    text = PlayerPreferences.rateLabel(rate),
+                                    color = Color.White,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(Color.White.copy(alpha = 0.12f))
+                                        .tvFocusHighlight(shape = RoundedCornerShape(8.dp), borderWidth = 2.dp)
+                                        .clickable {
+                                            cancelAutoHide()
+                                            speedMenuOpen = true
+                                        }
+                                        .padding(horizontal = 14.dp, vertical = 7.dp)
+                                )
+                                DropdownMenu(
+                                    expanded = speedMenuOpen,
+                                    onDismissRequest = {
+                                        speedMenuOpen = false
+                                        scheduleAutoHide()
+                                    },
+                                    containerColor = InkCard
+                                ) {
+                                    PlayerPreferences.rates.forEach { option ->
+                                        DropdownMenuItem(
+                                            text = { Text(PlayerPreferences.rateLabel(option)) },
+                                            trailingIcon = if (option == rate) {
+                                                { Icon(Icons.Default.Check, contentDescription = null, tint = Rose) }
+                                            } else null,
+                                            onClick = {
+                                                speedMenuOpen = false
+                                                onRateChange(option)
+                                                scheduleAutoHide()
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+
+                            Text(
+                                text = "重载",
+                                color = Color.White,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(Color.White.copy(alpha = 0.12f))
+                                    .tvFocusHighlight(shape = RoundedCornerShape(8.dp), borderWidth = 2.dp)
+                                    .clickable {
+                                        controlsVisible = false
+                                        session.reloadFilm()
+                                    }
+                                    .padding(horizontal = 14.dp, vertical = 7.dp)
+                            )
+                        }
+                    }
+                }
+            } else {
             Box(modifier = Modifier.fillMaxSize()) {
                 Box(
                     modifier = Modifier
@@ -957,10 +1204,13 @@ fun InlinePlayerStage(
                     }
                 }
             }
+            }
         }
 
-        // 收起控栏时的极细底部进度条
-        if (!showOverlay && !isCastingThisFilm && mode == PlaybackMode.Native) {
+        // 收起控栏时的极细底部进度条（电视全屏看片时保持 100% 干净画面，仅快进反馈时显现进度）
+        if (!showOverlay && !isCastingThisFilm && mode == PlaybackMode.Native &&
+            (!isTvMinimalFullscreen || skipFeedbackDelta != null)
+        ) {
             val span = max(0.01, timeline.end - timeline.start)
             val ratio = min(1.0, max(0.0, (timeline.elapsed - timeline.start) / span)).toFloat()
             Box(

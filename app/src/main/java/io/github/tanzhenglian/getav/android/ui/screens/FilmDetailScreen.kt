@@ -195,7 +195,7 @@ fun FilmDetailScreen(
         }
     }
 
-    var isFullscreen by remember { mutableStateOf(false) }
+    var isFullscreen by remember(isTv) { mutableStateOf(isTv) }
     var showJumpDialog by remember { mutableStateOf(false) }
     var showingDetailSite by remember { mutableStateOf(false) }
     var confirmingSite by remember { mutableStateOf(false) }
@@ -867,113 +867,115 @@ private fun DetailContentScroll(
                                 }
                                 Spacer(modifier = Modifier.width(8.dp))
                             }
-                            Box {
-                                DetailOfflinePill(
-                                    record = offlineRecord,
-                                    onClick = onOfflineClick
-                                )
-                                DropdownMenu(
-                                    expanded = showQualityPicker && offlineRecord == null,
-                                    onDismissRequest = onDismissQualityPicker,
-                                    containerColor = InkCard,
-                                    modifier = Modifier
-                                        .widthIn(min = 76.dp, max = 104.dp)
-                                        .heightIn(max = 160.dp)
-                                ) {
-                                    availableDownloadVariants.forEach { variant ->
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .clickable { onSelectQuality(variant) }
-                                                .padding(horizontal = 12.dp, vertical = 7.dp),
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Text(
-                                                text = variant.shortLabel,
-                                                fontSize = 13.sp,
-                                                fontWeight = FontWeight.Medium,
-                                                maxLines = 1
-                                            )
-                                        }
-                                    }
-                                }
-                                DropdownMenu(
-                                    expanded = showOfflineActions && offlineRecord != null,
-                                    onDismissRequest = onDismissOfflineActions,
-                                    containerColor = InkCard,
-                                    modifier = Modifier.widthIn(min = 104.dp, max = 132.dp)
-                                ) {
-                                    val rec = offlineRecord
-                                    if (rec?.status == OfflineDownloadStatus.DOWNLOADING) {
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .clickable(onClick = onPauseOffline)
-                                                .padding(horizontal = 12.dp, vertical = 8.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Default.Pause,
-                                                contentDescription = null,
-                                                modifier = Modifier.size(16.dp)
-                                            )
-                                            Text(
-                                                text = "暂停下载",
-                                                fontSize = 13.sp,
-                                                fontWeight = FontWeight.Medium,
-                                                maxLines = 1
-                                            )
-                                        }
-                                    } else if (rec?.status == OfflineDownloadStatus.PAUSED ||
-                                        rec?.status == OfflineDownloadStatus.FAILED
-                                    ) {
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .clickable(onClick = onResumeOffline)
-                                                .padding(horizontal = 12.dp, vertical = 8.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Default.PlayArrow,
-                                                contentDescription = null,
-                                                modifier = Modifier.size(16.dp)
-                                            )
-                                            Text(
-                                                text = "继续下载",
-                                                fontSize = 13.sp,
-                                                fontWeight = FontWeight.Medium,
-                                                maxLines = 1
-                                            )
-                                        }
-                                    }
-                                    Row(
+                            if (!isTv) {
+                                Box {
+                                    DetailOfflinePill(
+                                        record = offlineRecord,
+                                        onClick = onOfflineClick
+                                    )
+                                    DropdownMenu(
+                                        expanded = showQualityPicker && offlineRecord == null,
+                                        onDismissRequest = onDismissQualityPicker,
+                                        containerColor = InkCard,
                                         modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clickable(onClick = onDeleteOffline)
-                                            .padding(horizontal = 12.dp, vertical = 8.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                            .widthIn(min = 76.dp, max = 104.dp)
+                                            .heightIn(max = 160.dp)
                                     ) {
-                                        Icon(
-                                            imageVector = Icons.Default.DeleteOutline,
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.error,
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                        Text(
-                                            text = "删除缓存",
-                                            color = MaterialTheme.colorScheme.error,
-                                            fontSize = 13.sp,
-                                            fontWeight = FontWeight.Medium,
-                                            maxLines = 1
-                                        )
+                                        availableDownloadVariants.forEach { variant ->
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .clickable { onSelectQuality(variant) }
+                                                    .padding(horizontal = 12.dp, vertical = 7.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Text(
+                                                    text = variant.shortLabel,
+                                                    fontSize = 13.sp,
+                                                    fontWeight = FontWeight.Medium,
+                                                    maxLines = 1
+                                                )
+                                            }
+                                        }
+                                    }
+                                    DropdownMenu(
+                                        expanded = showOfflineActions && offlineRecord != null,
+                                        onDismissRequest = onDismissOfflineActions,
+                                        containerColor = InkCard,
+                                        modifier = Modifier.widthIn(min = 104.dp, max = 132.dp)
+                                    ) {
+                                        val rec = offlineRecord
+                                        if (rec?.status == OfflineDownloadStatus.DOWNLOADING) {
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .clickable(onClick = onPauseOffline)
+                                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Default.Pause,
+                                                    contentDescription = null,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                                Text(
+                                                    text = "暂停下载",
+                                                    fontSize = 13.sp,
+                                                    fontWeight = FontWeight.Medium,
+                                                    maxLines = 1
+                                                )
+                                            }
+                                        } else if (rec?.status == OfflineDownloadStatus.PAUSED ||
+                                            rec?.status == OfflineDownloadStatus.FAILED
+                                        ) {
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .clickable(onClick = onResumeOffline)
+                                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Default.PlayArrow,
+                                                    contentDescription = null,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                                Text(
+                                                    text = "继续下载",
+                                                    fontSize = 13.sp,
+                                                    fontWeight = FontWeight.Medium,
+                                                    maxLines = 1
+                                                )
+                                            }
+                                        }
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clickable(onClick = onDeleteOffline)
+                                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.DeleteOutline,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.error,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                            Text(
+                                                text = "删除缓存",
+                                                color = MaterialTheme.colorScheme.error,
+                                                fontSize = 13.sp,
+                                                fontWeight = FontWeight.Medium,
+                                                maxLines = 1
+                                            )
+                                        }
                                     }
                                 }
+                                Spacer(modifier = Modifier.width(8.dp))
                             }
-                            Spacer(modifier = Modifier.width(8.dp))
                             Surface(
                                 color = InkCard,
                                 shape = CircleShape,

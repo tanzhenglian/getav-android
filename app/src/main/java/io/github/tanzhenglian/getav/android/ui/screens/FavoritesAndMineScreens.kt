@@ -101,6 +101,8 @@ import io.github.tanzhenglian.getav.android.model.SearchScript
 import io.github.tanzhenglian.getav.android.ui.components.DomainDirectoryOverlay
 import io.github.tanzhenglian.getav.android.ui.components.EmptyStateView
 import io.github.tanzhenglian.getav.android.ui.components.FilmTile
+import io.github.tanzhenglian.getav.android.ui.components.rememberIsTvDevice
+import io.github.tanzhenglian.getav.android.ui.components.tvFocusHighlight
 import io.github.tanzhenglian.getav.android.ui.theme.Ink
 import io.github.tanzhenglian.getav.android.ui.theme.InkCard
 import io.github.tanzhenglian.getav.android.ui.theme.Rose
@@ -198,6 +200,7 @@ fun MineScreen(
     onOpenDetail: (Film) -> Unit
 ) {
     val context = LocalContext.current
+    val isTv = rememberIsTvDevice()
     val coroutineScope = rememberCoroutineScope()
     val offlineDownloads = remember(context) { OfflineDownloadManager.getInstance(context) }
     val offlineRecords by offlineDownloads.records.collectAsState()
@@ -359,14 +362,16 @@ fun MineScreen(
                 }
             }
 
-            item(key = "sec_offline") {
-                MineSectionHeader("离线缓存")
-                MineCard {
-                    MineNavRow(
-                        label = "已缓存影片",
-                        value = formattedOfflineSummary,
-                        onClick = onOpenOfflineDownloads
-                    )
+            if (!isTv) {
+                item(key = "sec_offline") {
+                    MineSectionHeader("离线缓存")
+                    MineCard {
+                        MineNavRow(
+                            label = "已缓存影片",
+                            value = formattedOfflineSummary,
+                            onClick = onOpenOfflineDownloads
+                        )
+                    }
                 }
             }
 
@@ -496,8 +501,9 @@ fun MineScreen(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .tvFocusHighlight(shape = RoundedCornerShape(10.dp))
                                     .clickable { onOpenDetail(entry.film) }
-                                    .padding(start = 14.dp, end = 6.dp, top = 10.dp, bottom = 10.dp),
+                                    .padding(start = 14.dp, end = if (isTv) 14.dp else 6.dp, top = 10.dp, bottom = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
@@ -521,11 +527,12 @@ fun MineScreen(
                                             fontFamily = FontFamily.Monospace,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
-                                        if (rec != null) {
+                                        if (!isTv && rec != null) {
                                             HistoryOfflineBadge(record = rec)
                                         }
                                     }
                                 }
+                                if (!isTv) {
                                 Box {
                                     HistoryOfflineAction(
                                         record = rec,
@@ -579,6 +586,7 @@ fun MineScreen(
                                             }
                                         }
                                     }
+                                }
                                 }
                             }
                         }
@@ -850,6 +858,7 @@ private fun MineNavRow(label: String, value: String, onClick: () -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .tvFocusHighlight(shape = RoundedCornerShape(10.dp))
             .clickable(onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -881,6 +890,7 @@ private fun MineSwitchRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .tvFocusHighlight(shape = RoundedCornerShape(10.dp))
             .clickable { onCheckedChange(!checked) }
             .padding(horizontal = 14.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically
