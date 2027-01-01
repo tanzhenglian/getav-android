@@ -31,11 +31,9 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -757,12 +755,10 @@ fun FilmListingFilterSheet(
     onApply: (FilmListingFilterState) -> Unit
 ) {
     var draft by remember(initialState) { mutableStateOf(initialState) }
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val activeCount = draft.activeFilterCount(context)
 
-    ModalBottomSheet(
+    TvSafeModalSheet(
         onDismissRequest = onDismiss,
-        sheetState = sheetState,
         containerColor = InkSurface,
         contentColor = Color.White
     ) {
@@ -780,7 +776,8 @@ fun FilmListingFilterSheet(
             ) {
                 TextButton(
                     onClick = { draft = draft.resetFilters() },
-                    enabled = activeCount > 0
+                    enabled = activeCount > 0,
+                    modifier = Modifier.tvFocusHighlight(shape = RoundedCornerShape(8.dp), borderWidth = 2.dp)
                 ) {
                     Text(
                         text = "重置",
@@ -798,7 +795,8 @@ fun FilmListingFilterSheet(
                     onClick = {
                         onApply(draft)
                         onDismiss()
-                    }
+                    },
+                    modifier = Modifier.tvFocusHighlight(shape = RoundedCornerShape(8.dp), borderWidth = 2.dp)
                 ) {
                     Text("完成", color = Rose, fontWeight = FontWeight.SemiBold)
                 }
@@ -950,7 +948,9 @@ fun FilmListingFilterSheet(
                     ),
                     shape = CircleShape,
                     contentPadding = PaddingValues(vertical = 12.dp),
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .tvFocusHighlight(shape = CircleShape, borderWidth = 2.5.dp, borderColor = Color.White)
                 ) {
                     Text(
                         text = "查看结果",
@@ -993,6 +993,7 @@ fun FilterOptionPill(
         border = if (selected) BorderStroke(1.dp, Rose.copy(alpha = 0.6f)) else null,
         modifier = modifier
             .clip(RoundedCornerShape(10.dp))
+            .tvFocusHighlight(shape = RoundedCornerShape(10.dp), borderWidth = 2.dp)
             .clickable(onClick = onClick)
     ) {
         Text(

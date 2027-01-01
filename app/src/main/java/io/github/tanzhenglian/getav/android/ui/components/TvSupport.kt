@@ -5,13 +5,23 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.view.KeyEvent
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Surface
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -25,7 +35,10 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import io.github.tanzhenglian.getav.android.ui.theme.Rose
+import io.github.tanzhenglian.getav.android.ui.theme.SubtleBorder
 
 /**
  * 判断当前设备是否为 Android TV / 电视盒子（如小米电视 S Pro 65 寸）。
@@ -67,6 +80,54 @@ fun TvSafePullToRefreshBox(
             isRefreshing = isRefreshing,
             onRefresh = onRefresh,
             modifier = modifier,
+            content = content
+        )
+    }
+}
+
+/**
+ * 电视端固定居中弹窗容器：替代会随方向键/滚轮下滑收起的 ModalBottomSheet，
+ * 手机和平板端仍保留原生的底部抽屉体验。
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun TvSafeModalSheet(
+    onDismissRequest: () -> Unit,
+    containerColor: Color,
+    contentColor: Color,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    if (rememberIsTvDevice()) {
+        Dialog(
+            onDismissRequest = onDismissRequest,
+            properties = DialogProperties(
+                usePlatformDefaultWidth = false,
+                dismissOnBackPress = true,
+                dismissOnClickOutside = true
+            )
+        ) {
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = containerColor,
+                contentColor = contentColor,
+                border = BorderStroke(1.dp, SubtleBorder),
+                tonalElevation = 8.dp,
+                modifier = Modifier
+                    .fillMaxWidth(0.76f)
+                    .widthIn(max = 680.dp)
+                    .heightIn(max = 560.dp)
+                    .padding(vertical = 12.dp)
+            ) {
+                Column(content = content)
+            }
+        }
+    } else {
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = onDismissRequest,
+            sheetState = sheetState,
+            containerColor = containerColor,
+            contentColor = contentColor,
             content = content
         )
     }

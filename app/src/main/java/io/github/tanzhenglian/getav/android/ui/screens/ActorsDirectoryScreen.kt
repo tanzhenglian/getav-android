@@ -58,7 +58,6 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
@@ -66,7 +65,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -125,6 +123,7 @@ import io.github.tanzhenglian.getav.android.model.CatalogPage
 import io.github.tanzhenglian.getav.android.ui.components.ActiveFilterChipsRow
 import io.github.tanzhenglian.getav.android.ui.components.CenteredVerificationOverlay
 import io.github.tanzhenglian.getav.android.ui.components.EmptyStateView
+import io.github.tanzhenglian.getav.android.ui.components.TvSafeModalSheet
 import io.github.tanzhenglian.getav.android.ui.components.TvSafePullToRefreshBox
 import io.github.tanzhenglian.getav.android.ui.components.tvFocusHighlight
 import io.github.tanzhenglian.getav.android.ui.components.FilterOptionGroup
@@ -1326,11 +1325,9 @@ private fun ActorFilterSheet(
     onApply: (ActorFilterState) -> Unit
 ) {
     var draft by remember(initialFilters) { mutableStateOf(initialFilters) }
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
-    ModalBottomSheet(
+    TvSafeModalSheet(
         onDismissRequest = onDismiss,
-        sheetState = sheetState,
         containerColor = InkSurface,
         contentColor = Color.White
     ) {
@@ -1347,7 +1344,8 @@ private fun ActorFilterSheet(
             ) {
                 TextButton(
                     onClick = { draft = ActorFilterState() },
-                    enabled = !draft.isDefault
+                    enabled = !draft.isDefault,
+                    modifier = Modifier.tvFocusHighlight(shape = RoundedCornerShape(8.dp), borderWidth = 2.dp)
                 ) {
                     Text(
                         text = "重置",
@@ -1365,7 +1363,8 @@ private fun ActorFilterSheet(
                     onClick = {
                         onApply(draft.sanitized())
                         onDismiss()
-                    }
+                    },
+                    modifier = Modifier.tvFocusHighlight(shape = RoundedCornerShape(8.dp), borderWidth = 2.dp)
                 ) {
                     Text("完成", color = Rose, fontWeight = FontWeight.SemiBold)
                 }
