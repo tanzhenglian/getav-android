@@ -129,6 +129,8 @@ import io.github.tanzhenglian.getav.android.ui.components.TvModalFocusRestoreEff
 import io.github.tanzhenglian.getav.android.ui.components.TvSafeModalSheet
 import io.github.tanzhenglian.getav.android.ui.components.TvSafePullToRefreshBox
 import io.github.tanzhenglian.getav.android.ui.components.rememberIsTvDevice
+import io.github.tanzhenglian.getav.android.ui.components.TvRetryButton
+import io.github.tanzhenglian.getav.android.ui.components.tvActionFocus
 import io.github.tanzhenglian.getav.android.ui.components.tvFocusHighlight
 import io.github.tanzhenglian.getav.android.ui.components.FilterOptionGroup
 import io.github.tanzhenglian.getav.android.ui.components.FilterOptionPill
@@ -345,7 +347,7 @@ fun ActorsDirectoryScreen(
                 TopAppBar(
                     colors = TopAppBarDefaults.topAppBarColors(containerColor = Ink),
                     navigationIcon = {
-                        IconButton(onClick = onBack) {
+                        IconButton(onClick = onBack, modifier = Modifier.tvActionFocus(CircleShape)) {
                             Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
                         }
                     },
@@ -626,6 +628,7 @@ private fun ActorsTopHeader(
                             modifier = Modifier
                                 .size(18.dp)
                                 .clip(CircleShape)
+                                .tvActionFocus(CircleShape)
                                 .clickable { onSearchQueryChange("") }
                         )
                     }
@@ -971,6 +974,7 @@ private fun AlphabetIndexBanner(
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(8.dp))
                     .background(Rose.copy(alpha = 0.14f))
+                    .tvActionFocus()
                     .clickable(onClick = onApplyStagedUpdate)
                     .padding(horizontal = 10.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -1000,6 +1004,7 @@ private fun AlphabetIndexBanner(
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(8.dp))
                     .background(Color.White.copy(alpha = 0.05f))
+                    .tvActionFocus()
                     .clickable(onClick = onResumeSync)
                     .padding(horizontal = 10.dp, vertical = 7.dp),
                 verticalAlignment = Alignment.CenterVertically
@@ -1101,6 +1106,7 @@ private fun ActorSearchResultsOverlay(
                 Spacer(modifier = Modifier.height(16.dp))
                 Button(
                     onClick = onOpenSiteSearch,
+                    modifier = Modifier.tvActionFocus(CircleShape),
                     colors = ButtonDefaults.buttonColors(containerColor = Rose, contentColor = Color.Black),
                     shape = CircleShape
                 ) {
@@ -1108,8 +1114,12 @@ private fun ActorSearchResultsOverlay(
                 }
                 if (!uiState.filters.isDefault) {
                     Spacer(modifier = Modifier.height(8.dp))
-                    OutlinedButton(onClick = onResetFiltersAndRetry, shape = CircleShape) {
-                        Text("清空筛选重试", color = Color.White)
+                    if (rememberIsTvDevice()) {
+                        TvRetryButton(onClick = onResetFiltersAndRetry, text = "清空筛选重试")
+                    } else {
+                        OutlinedButton(onClick = onResetFiltersAndRetry, shape = CircleShape) {
+                            Text("清空筛选重试", color = Color.White)
+                        }
                     }
                 }
             }
@@ -1198,7 +1208,7 @@ private fun ActorSearchResultsOverlay(
                         OutlinedButton(
                             onClick = onOpenSiteSearch,
                             shape = CircleShape,
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier.fillMaxWidth().tvActionFocus(CircleShape)
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Search,
@@ -1260,8 +1270,12 @@ private fun ActorLoadMoreFooter(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Spacer(modifier = Modifier.height(6.dp))
-                    OutlinedButton(onClick = onLoadMore, shape = CircleShape) {
-                        Text("重试", color = Rose)
+                    if (rememberIsTvDevice()) {
+                        TvRetryButton(onClick = onLoadMore, text = "重试")
+                    } else {
+                        OutlinedButton(onClick = onLoadMore, shape = CircleShape) {
+                            Text("重试", color = Rose)
+                        }
                     }
                 }
             }

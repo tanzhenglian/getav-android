@@ -95,8 +95,7 @@ private sealed class AppRoute {
         val link: CatalogLink,
         val routeId: Long = nextCollectionRouteId(),
         val appliedFilter: FilmListingFilterState? = null,
-        val appliedPage: Int? = null,
-        val preferFourColumnsOnTv: Boolean = false
+        val appliedPage: Int? = null
     ) : AppRoute()
     data class Directory(val link: CatalogLink, val page: CatalogPage) : AppRoute()
     data object DomainSettings : AppRoute()
@@ -428,7 +427,6 @@ fun GetAVAppRoot(
                             initialAppliedPage = route.appliedPage,
                             onAppliedFilterChanged = { updateCollectionFilter(route.routeId, it) },
                             onAppliedPageChanged = { updateCollectionPage(route.routeId, it) },
-                            preferFourColumnsOnTv = route.preferFourColumnsOnTv,
                             activePreviewId = activePreviewId,
                             onTogglePreview = { activePreviewId = it },
                             onBack = ::pop,
@@ -480,7 +478,7 @@ fun GetAVAppRoot(
                         AppTab.DISCOVER -> DiscoverScreen(
                             catalog = homeCatalog,
                             listState = discoverListState,
-                            onOpenCollection = { push(AppRoute.Collection(it, preferFourColumnsOnTv = true)) },
+                            onOpenCollection = { push(AppRoute.Collection(it)) },
                             onOpenDirectory = { link, page -> push(AppRoute.Directory(link, page)) },
                             onOpenVerification = {
                                 currentTab = AppTab.HOME

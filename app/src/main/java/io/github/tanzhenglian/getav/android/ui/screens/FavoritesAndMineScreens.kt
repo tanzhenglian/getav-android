@@ -102,10 +102,13 @@ import io.github.tanzhenglian.getav.android.model.SearchScript
 import io.github.tanzhenglian.getav.android.ui.components.DomainDirectoryOverlay
 import io.github.tanzhenglian.getav.android.ui.components.EmptyStateView
 import io.github.tanzhenglian.getav.android.ui.components.FilmTile
+import io.github.tanzhenglian.getav.android.ui.components.filmGridColumns
+import io.github.tanzhenglian.getav.android.ui.components.homeFilmGridPadding
 import io.github.tanzhenglian.getav.android.ui.components.TvDialogTextButton
 import io.github.tanzhenglian.getav.android.ui.components.TvModalFocusRestoreEffect
 import io.github.tanzhenglian.getav.android.ui.components.TvSafeAlertDialog
 import io.github.tanzhenglian.getav.android.ui.components.rememberIsTvDevice
+import io.github.tanzhenglian.getav.android.ui.components.tvActionFocus
 import io.github.tanzhenglian.getav.android.ui.components.tvFocusHighlight
 import io.github.tanzhenglian.getav.android.ui.theme.Ink
 import io.github.tanzhenglian.getav.android.ui.theme.InkCard
@@ -135,6 +138,7 @@ fun FavoritesScreen(
     onTogglePreview: (String?) -> Unit,
     onOpenDetail: (Film) -> Unit
 ) {
+    val isTv = rememberIsTvDevice()
     val favorites by library.favorites.collectAsState()
     val cardPreviews by library.cardPreviews.collectAsState()
 
@@ -160,14 +164,10 @@ fun FavoritesScreen(
                 )
             } else {
                 BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-                    val columns = when {
-                        maxWidth >= 900.dp -> 4
-                        maxWidth >= 600.dp -> 3
-                        else -> 2
-                    }
+                    val columns = filmGridColumns(maxWidth, isTv)
                     LazyVerticalGrid(
                         columns = GridCells.Fixed(columns),
-                        contentPadding = PaddingValues(16.dp),
+                        contentPadding = if (isTv) homeFilmGridPadding else PaddingValues(16.dp),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         verticalArrangement = Arrangement.spacedBy(14.dp),
                         modifier = Modifier.fillMaxSize()
@@ -1068,7 +1068,7 @@ fun DomainSettingsScreen(onBack: () -> Unit) {
             TopAppBar(
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = Ink),
                 navigationIcon = {
-                    IconButton(onClick = onBack) {
+                    IconButton(onClick = onBack, modifier = Modifier.tvActionFocus(CircleShape)) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
                     }
                 },
@@ -1082,7 +1082,7 @@ fun DomainSettingsScreen(onBack: () -> Unit) {
                             addDialogFocusTarget = topAddFocusRequester
                             showingAdd = true
                         },
-                        modifier = Modifier.focusRequester(topAddFocusRequester)
+                        modifier = Modifier.focusRequester(topAddFocusRequester).tvActionFocus(CircleShape)
                     ) {
                         Icon(Icons.Default.Add, contentDescription = "添加自定义地址")
                     }
@@ -1157,6 +1157,7 @@ fun DomainSettingsScreen(onBack: () -> Unit) {
                             style = MaterialTheme.typography.labelLarge,
                             color = Rose,
                             modifier = Modifier
+                                .tvActionFocus()
                                 .clickable { refreshOfficialAddresses() }
                                 .padding(horizontal = 8.dp, vertical = 2.dp)
                         )
@@ -1175,6 +1176,7 @@ fun DomainSettingsScreen(onBack: () -> Unit) {
                                 style = MaterialTheme.typography.labelLarge,
                                 color = Rose,
                                 modifier = Modifier
+                                    .tvActionFocus()
                                     .clickable {
                                         errorMessage = null
                                         statusMessage = null
@@ -1191,6 +1193,7 @@ fun DomainSettingsScreen(onBack: () -> Unit) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .tvActionFocus()
                                 .clickable { refreshOfficialAddresses() }
                                 .padding(horizontal = 14.dp, vertical = 14.dp),
                             verticalAlignment = Alignment.CenterVertically
@@ -1370,7 +1373,7 @@ fun DomainSettingsScreen(onBack: () -> Unit) {
                                         DomainRemoveResult.NotFound -> Unit
                                     }
                                 },
-                                modifier = Modifier.size(34.dp)
+                                modifier = Modifier.size(34.dp).tvActionFocus(CircleShape)
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.DeleteOutline,
@@ -1388,6 +1391,7 @@ fun DomainSettingsScreen(onBack: () -> Unit) {
                         modifier = Modifier
                             .fillMaxWidth()
                             .focusRequester(bottomAddFocusRequester)
+                            .tvActionFocus()
                             .clickable {
                                 errorMessage = null
                                 domainInput = ""

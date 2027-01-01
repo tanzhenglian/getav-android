@@ -25,6 +25,7 @@ import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -91,10 +92,13 @@ import io.github.tanzhenglian.getav.android.ui.components.FilmListingFilterBar
 import io.github.tanzhenglian.getav.android.ui.components.FilmListingFilterSheet
 import io.github.tanzhenglian.getav.android.ui.components.FilmListingFilterState
 import io.github.tanzhenglian.getav.android.ui.components.FilmTile
+import io.github.tanzhenglian.getav.android.ui.components.filmGridColumns
+import io.github.tanzhenglian.getav.android.ui.components.homeFilmGridPadding
 import io.github.tanzhenglian.getav.android.ui.components.ListingFilterContext
 import io.github.tanzhenglian.getav.android.ui.components.ListingOptionsButton
 import io.github.tanzhenglian.getav.android.ui.components.TvModalFocusRestoreEffect
 import io.github.tanzhenglian.getav.android.ui.components.rememberIsTvDevice
+import io.github.tanzhenglian.getav.android.ui.components.tvActionFocus
 import io.github.tanzhenglian.getav.android.ui.components.tvFocusHighlight
 import io.github.tanzhenglian.getav.android.ui.theme.Ink
 import io.github.tanzhenglian.getav.android.ui.theme.InkCard
@@ -451,7 +455,6 @@ fun RemoteListingScreen(
     initialAppliedPage: Int? = null,
     onAppliedFilterChanged: ((FilmListingFilterState?) -> Unit)? = null,
     onAppliedPageChanged: ((Int?) -> Unit)? = null,
-    preferFourColumnsOnTv: Boolean = false,
     activePreviewId: String?,
     onTogglePreview: (String?) -> Unit,
     onBack: () -> Unit,
@@ -518,7 +521,7 @@ fun RemoteListingScreen(
             TopAppBar(
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = Ink),
                 navigationIcon = {
-                    IconButton(onClick = onBack) {
+                    IconButton(onClick = onBack, modifier = Modifier.tvActionFocus(CircleShape)) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
                     }
                 },
@@ -564,7 +567,6 @@ fun RemoteListingScreen(
                     val isDefault = ctx == null || nextFilter.applying(activeBase, ctx) == activeBase
                     onAppliedFilterChanged?.invoke(if (isDefault) null else nextFilter)
                 },
-                preferFourColumnsOnTv = preferFourColumnsOnTv,
                 activePreviewId = activePreviewId,
                 onTogglePreview = onTogglePreview,
                 onOpenDetail = onOpenDetail
@@ -579,7 +581,6 @@ fun ListingResultsBody(
     library: FilmLibrary,
     gridState: LazyGridState = rememberLazyGridState(),
     onAppliedFilterChanged: ((FilmListingFilterState) -> Unit)? = null,
-    preferFourColumnsOnTv: Boolean = false,
     activePreviewId: String?,
     onTogglePreview: (String?) -> Unit,
     onOpenDetail: (Film) -> Unit
@@ -667,16 +668,11 @@ fun ListingResultsBody(
                     )
                 } else {
                     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-                        val columns = when {
-                            preferFourColumnsOnTv && isTv && maxWidth >= 780.dp -> 4
-                            maxWidth >= 900.dp -> 4
-                            maxWidth >= 600.dp -> 3
-                            else -> 2
-                        }
+                        val columns = filmGridColumns(maxWidth, isTv)
                         LazyVerticalGrid(
                             columns = GridCells.Fixed(columns),
                             state = gridState,
-                            contentPadding = PaddingValues(16.dp),
+                            contentPadding = if (isTv) homeFilmGridPadding else PaddingValues(16.dp),
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                             verticalArrangement = Arrangement.spacedBy(14.dp),
                             modifier = Modifier.fillMaxSize()
@@ -771,7 +767,7 @@ fun DirectoryScreen(
             TopAppBar(
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = Ink),
                 navigationIcon = {
-                    IconButton(onClick = onBack) {
+                    IconButton(onClick = onBack, modifier = Modifier.tvActionFocus(CircleShape)) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
                     }
                 },
@@ -826,6 +822,7 @@ fun DirectoryScreen(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .tvActionFocus()
                                     .clickable { onOpenCollection(tag) }
                                     .padding(vertical = 14.dp),
                                 verticalAlignment = Alignment.CenterVertically

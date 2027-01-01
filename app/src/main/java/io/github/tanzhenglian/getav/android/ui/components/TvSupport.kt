@@ -466,6 +466,11 @@ fun Modifier.tvFocusHighlight(
         }
 }
 
+/** 仅给电视操作控件绘制遥控器焦点，手机和平板保留原修饰符。 */
+@Composable
+internal fun Modifier.tvActionFocus(shape: Shape = RoundedCornerShape(8.dp)): Modifier =
+    if (rememberIsTvDevice()) tvFocusHighlight(shape = shape, borderWidth = 2.dp) else this
+
 enum class TvPlayerRemoteAction {
     NONE,
     TOGGLE_PLAY_PAUSE,
