@@ -392,16 +392,25 @@ fun FilmTile(
     modifier: Modifier = Modifier
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
+    val isTv = rememberIsTvDevice()
     val cornerRadius = if (featured) 12.dp else 7.dp
+    val focusShape = RoundedCornerShape(cornerRadius + 3.dp)
 
     Box(modifier = modifier) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .clip(focusShape)
+                .tvFocusHighlight(
+                    shape = focusShape,
+                    borderWidth = 2.5.dp,
+                    scaleOnFocus = if (isTv) 1.03f else 1.0f
+                )
                 .combinedClickable(
                     onClick = { onOpenDetail(film) },
                     onLongClick = { menuExpanded = true }
                 )
+                .padding(if (isTv) 4.dp else 0.dp)
         ) {
             Box(
                 modifier = Modifier
@@ -423,7 +432,7 @@ fun FilmTile(
                     film = film,
                     modifier = Modifier.align(Alignment.BottomStart)
                 )
-                if (previewsEnabled) {
+                if (previewsEnabled && !isTv) {
                     Row(
                         modifier = Modifier
                             .align(Alignment.TopEnd)

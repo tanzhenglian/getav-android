@@ -29,7 +29,6 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -52,6 +51,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -63,6 +64,11 @@ import io.github.tanzhenglian.getav.android.ui.components.EmptyStateView
 import io.github.tanzhenglian.getav.android.ui.components.FilmTile
 import io.github.tanzhenglian.getav.android.ui.components.ListingFilterContext
 import io.github.tanzhenglian.getav.android.ui.components.ListingOptionsButton
+import io.github.tanzhenglian.getav.android.ui.components.TvDialogTextButton
+import io.github.tanzhenglian.getav.android.ui.components.TvModalFocusRestoreEffect
+import io.github.tanzhenglian.getav.android.ui.components.TvSafeAlertDialog
+import io.github.tanzhenglian.getav.android.ui.components.rememberIsTvDevice
+import io.github.tanzhenglian.getav.android.ui.components.tvFocusHighlight
 import io.github.tanzhenglian.getav.android.ui.theme.Ink
 import io.github.tanzhenglian.getav.android.ui.theme.InkCard
 import io.github.tanzhenglian.getav.android.ui.theme.Rose
@@ -87,7 +93,9 @@ fun SearchScreen(
     onTogglePreview: (String?) -> Unit,
     onOpenDetail: (Film) -> Unit
 ) {
+    val isTv = rememberIsTvDevice()
     val keyboard = LocalSoftwareKeyboardController.current
+    val clearHistoryFocusRequester = remember { FocusRequester() }
     val homeFilms by homeCatalog.films.collectAsState()
     val favorites by library.favorites.collectAsState()
     val history by library.history.collectAsState()
@@ -97,7 +105,15 @@ fun SearchScreen(
     val favKeys = remember(favorites) { favorites.map { it.libraryKey }.toSet() }
 
     var confirmClear by remember { mutableStateOf(false) }
+    var pendingFocusRestore by remember { mutableStateOf<FocusRequester?>(null) }
     val term = query.trim()
+
+    TvModalFocusRestoreEffect(
+        pendingTarget = pendingFocusRestore,
+        isModalOpen = confirmClear,
+        canFocusTarget = { searchHistory.isNotEmpty() && term.isEmpty() },
+        onConsumed = { pendingFocusRestore = null }
+    )
 
     val localMatches = remember(term, searchScript, homeFilms, favorites, history) {
         if (term.isEmpty()) emptyList()
@@ -224,7 +240,15 @@ fun SearchScreen(
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                             modifier = Modifier.weight(1f)
                                         )
-                                        TextButton(onClick = { confirmClear = true }) {
+                                        TextButton(
+                                            onClick = {
+                                                pendingFocusRestore = null
+                                                confirmClear = true
+                                            },
+                                            modifier = Modifier
+                                                .focusRequester(clearHistoryFocusRequester)
+                                                .tvFocusHighlight(shape = RoundedCornerShape(8.dp), borderWidth = 2.dp)
+                                        ) {
                                             Text("清空", color = Rose)
                                         }
                                     }
@@ -233,11 +257,12 @@ fun SearchScreen(
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
+                                            .tvFocusHighlight(shape = RoundedCornerShape(10.dp))
                                             .clickable {
                                                 keyboard?.hide()
                                                 onSubmitSearch(item)
                                             }
-                                            .padding(vertical = 10.dp),
+                                            .padding(horizontal = 8.dp, vertical = 10.dp),
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         Icon(
@@ -348,20 +373,29 @@ fun SearchScreen(
     }
 
     if (confirmClear) {
-        AlertDialog(
-            onDismissRequest = { confirmClear = false },
+        val dismissClearDialog = {
+            if (isTv) {
+                pendingFocusRestore = clearHistoryFocusRequester
+            }
+            confirmClear = false
+        }
+        TvSafeAlertDialog(
+            onDismissRequest = dismissClearDialog,
             title = { Text("清空本机搜索历史？") },
             text = { Text("清空后将移除所有本机搜索记录。") },
             confirmButton = {
-                TextButton(onClick = {
-                    library.clearSearchHistory()
-                    confirmClear = false
-                }) {
-                    Text("清空搜索历史", color = MaterialTheme.colorScheme.error)
-                }
+                TvDialogTextButton(
+                    text = "清空搜索历史",
+                    isDestructive = true,
+                    onClick = {
+                        pendingFocusRestore = null
+                        library.clearSearchHistory()
+                        confirmClear = false
+                    }
+                )
             },
             dismissButton = {
-                TextButton(onClick = { confirmClear = false }) { Text("取消") }
+                TvDialogTextButton(text = "取消", onClick = dismissClearDialog)
             }
         )
     }

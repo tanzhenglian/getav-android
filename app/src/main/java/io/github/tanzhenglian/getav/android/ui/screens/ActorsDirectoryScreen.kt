@@ -58,7 +58,6 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
@@ -66,8 +65,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
-import androidx.compose.material3.pulltorefresh.PullToRefreshBox
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -84,6 +81,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
@@ -126,6 +125,11 @@ import io.github.tanzhenglian.getav.android.model.CatalogPage
 import io.github.tanzhenglian.getav.android.ui.components.ActiveFilterChipsRow
 import io.github.tanzhenglian.getav.android.ui.components.CenteredVerificationOverlay
 import io.github.tanzhenglian.getav.android.ui.components.EmptyStateView
+import io.github.tanzhenglian.getav.android.ui.components.TvModalFocusRestoreEffect
+import io.github.tanzhenglian.getav.android.ui.components.TvSafeModalSheet
+import io.github.tanzhenglian.getav.android.ui.components.TvSafePullToRefreshBox
+import io.github.tanzhenglian.getav.android.ui.components.rememberIsTvDevice
+import io.github.tanzhenglian.getav.android.ui.components.tvFocusHighlight
 import io.github.tanzhenglian.getav.android.ui.components.FilterOptionGroup
 import io.github.tanzhenglian.getav.android.ui.components.FilterOptionPill
 import io.github.tanzhenglian.getav.android.ui.components.FilterTriggerButton
@@ -158,8 +162,10 @@ fun ActorsDirectoryScreen(
     onOpenCollection: (CatalogLink) -> Unit
 ) {
     val context = LocalContext.current
+    val isTv = rememberIsTvDevice()
     val coroutineScope = rememberCoroutineScope()
     val keyboard = LocalSoftwareKeyboardController.current
+    val filterTriggerFocusRequester = remember { FocusRequester() }
 
     val uiState by ActorsDirectoryStore.uiState.collectAsState()
     val searchScript by library.searchScript.collectAsState()
@@ -181,9 +187,16 @@ fun ActorsDirectoryScreen(
     var searchFocused by remember { mutableStateOf(false) }
     var searchBarCollapsed by remember { mutableStateOf(false) }
     var showingFilterSheet by remember { mutableStateOf(false) }
+    var pendingFocusRestore by remember { mutableStateOf<FocusRequester?>(null) }
     var showingVerification by remember { mutableStateOf(false) }
     var isPullRefreshing by remember { mutableStateOf(false) }
     var scrubbingLetter by remember { mutableStateOf<String?>(null) }
+
+    TvModalFocusRestoreEffect(
+        pendingTarget = pendingFocusRestore,
+        isModalOpen = showingFilterSheet,
+        onConsumed = { pendingFocusRestore = null }
+    )
 
     val feedGridState = rememberLazyGridState(
         initialFirstVisibleItemIndex = ActorsDirectoryStore.savedFeedScrollIndex,
@@ -371,13 +384,17 @@ fun ActorsDirectoryScreen(
                         searchBarCollapsed = false
                         ActorsDirectoryStore.selectSort(mode)
                     },
-                    onOpenFilterSheet = { showingFilterSheet = true },
+                    onOpenFilterSheet = {
+                        pendingFocusRestore = null
+                        showingFilterSheet = true
+                    },
                     onRemoveFilterChip = { id ->
                         ActorsDirectoryStore.applyFilters(uiState.filters.removingChip(id))
                     },
                     onClearFilters = {
                         ActorsDirectoryStore.applyFilters(ActorFilterState())
-                    }
+                    },
+                    filterButtonModifier = Modifier.focusRequester(filterTriggerFocusRequester)
                 )
 
                 // 主内容区（搜索时以覆盖层展示搜索结果，底层浏览进度与滚动位原样保留）
@@ -477,8 +494,17 @@ fun ActorsDirectoryScreen(
         if (showingFilterSheet) {
             ActorFilterSheet(
                 initialFilters = uiState.filters,
-                onDismiss = { showingFilterSheet = false },
-                onApply = { next -> ActorsDirectoryStore.applyFilters(next) }
+                onDismiss = {
+                    if (isTv) {
+                        pendingFocusRestore = filterTriggerFocusRequester
+                    }
+                    showingFilterSheet = false
+                },
+                onApply = { next ->
+                    ActorsDirectoryStore.applyFilters(next)
+                    pendingFocusRestore = null
+                    showingFilterSheet = false
+                }
             )
         }
 
@@ -535,7 +561,8 @@ private fun ActorsTopHeader(
     onSelectSort: (ActorSortMode) -> Unit,
     onOpenFilterSheet: () -> Unit,
     onRemoveFilterChip: (String) -> Unit,
-    onClearFilters: () -> Unit
+    onClearFilters: () -> Unit,
+    filterButtonModifier: Modifier = Modifier
 ) {
     val activeChips = remember(filters) { filters.activeChips() }
 
@@ -631,7 +658,8 @@ private fun ActorsTopHeader(
             Spacer(modifier = Modifier.width(8.dp))
             FilterTriggerButton(
                 activeCount = filters.activeFilterCount,
-                onClick = onOpenFilterSheet
+                onClick = onOpenFilterSheet,
+                modifier = filterButtonModifier
             )
         }
 
@@ -684,7 +712,7 @@ private fun ActorStandardFeedArea(
             )
         }
         else -> {
-            PullToRefreshBox(
+            TvSafePullToRefreshBox(
                 isRefreshing = isPullRefreshing,
                 onRefresh = onPullRefresh,
                 modifier = Modifier.fillMaxSize()
@@ -809,7 +837,7 @@ private fun ActorAlphabetArea(
             }
 
             Box(modifier = Modifier.fillMaxSize()) {
-                PullToRefreshBox(
+                TvSafePullToRefreshBox(
                     isRefreshing = isPullRefreshing,
                     onRefresh = onPullRefresh,
                     modifier = Modifier.fillMaxSize()
@@ -1255,7 +1283,10 @@ private fun ActorAvatarCard(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick),
+            .clip(RoundedCornerShape(12.dp))
+            .tvFocusHighlight(shape = RoundedCornerShape(12.dp), borderWidth = 2.dp, scaleOnFocus = 1.03f)
+            .clickable(onClick = onClick)
+            .padding(vertical = 6.dp, horizontal = 4.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
@@ -1322,11 +1353,9 @@ private fun ActorFilterSheet(
     onApply: (ActorFilterState) -> Unit
 ) {
     var draft by remember(initialFilters) { mutableStateOf(initialFilters) }
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
-    ModalBottomSheet(
+    TvSafeModalSheet(
         onDismissRequest = onDismiss,
-        sheetState = sheetState,
         containerColor = InkSurface,
         contentColor = Color.White
     ) {
@@ -1343,7 +1372,8 @@ private fun ActorFilterSheet(
             ) {
                 TextButton(
                     onClick = { draft = ActorFilterState() },
-                    enabled = !draft.isDefault
+                    enabled = !draft.isDefault,
+                    modifier = Modifier.tvFocusHighlight(shape = RoundedCornerShape(8.dp), borderWidth = 2.dp)
                 ) {
                     Text(
                         text = "重置",
@@ -1358,10 +1388,8 @@ private fun ActorFilterSheet(
                     modifier = Modifier.weight(1f)
                 )
                 TextButton(
-                    onClick = {
-                        onApply(draft.sanitized())
-                        onDismiss()
-                    }
+                    onClick = { onApply(draft.sanitized()) },
+                    modifier = Modifier.tvFocusHighlight(shape = RoundedCornerShape(8.dp), borderWidth = 2.dp)
                 ) {
                     Text("完成", color = Rose, fontWeight = FontWeight.SemiBold)
                 }
@@ -1478,7 +1506,9 @@ private fun ActorFilterSheet(
                     ),
                     shape = CircleShape,
                     contentPadding = PaddingValues(vertical = 12.dp),
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .tvFocusHighlight(shape = CircleShape, borderWidth = 2.5.dp, borderColor = Color.White)
                 ) {
                     Text(
                         text = "查看结果",

@@ -68,6 +68,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -91,6 +93,9 @@ import io.github.tanzhenglian.getav.android.ui.components.FilmListingFilterState
 import io.github.tanzhenglian.getav.android.ui.components.FilmTile
 import io.github.tanzhenglian.getav.android.ui.components.ListingFilterContext
 import io.github.tanzhenglian.getav.android.ui.components.ListingOptionsButton
+import io.github.tanzhenglian.getav.android.ui.components.TvModalFocusRestoreEffect
+import io.github.tanzhenglian.getav.android.ui.components.rememberIsTvDevice
+import io.github.tanzhenglian.getav.android.ui.components.tvFocusHighlight
 import io.github.tanzhenglian.getav.android.ui.theme.Ink
 import io.github.tanzhenglian.getav.android.ui.theme.InkCard
 import io.github.tanzhenglian.getav.android.ui.theme.Rose
@@ -225,6 +230,7 @@ fun DiscoverScreen(
                                         Row(
                                             modifier = Modifier
                                                 .fillMaxWidth()
+                                                .tvFocusHighlight(shape = RoundedCornerShape(10.dp))
                                                 .clickable {
                                                     expandedGroup = if (isExpanded) null else group.id
                                                 }
@@ -259,6 +265,7 @@ fun DiscoverScreen(
                                                     Row(
                                                         modifier = Modifier
                                                             .fillMaxWidth()
+                                                            .tvFocusHighlight(shape = RoundedCornerShape(10.dp))
                                                             .clickable { openSmartLink(child) }
                                                             .padding(start = 48.dp, end = 14.dp, top = 12.dp, bottom = 12.dp),
                                                         verticalAlignment = Alignment.CenterVertically
@@ -397,6 +404,7 @@ private fun DiscoverRowItem(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .tvFocusHighlight(shape = RoundedCornerShape(10.dp))
             .clickable(onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 13.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -443,6 +451,7 @@ fun RemoteListingScreen(
     initialAppliedPage: Int? = null,
     onAppliedFilterChanged: ((FilmListingFilterState?) -> Unit)? = null,
     onAppliedPageChanged: ((Int?) -> Unit)? = null,
+    preferFourColumnsOnTv: Boolean = false,
     activePreviewId: String?,
     onTogglePreview: (String?) -> Unit,
     onBack: () -> Unit,
@@ -555,6 +564,7 @@ fun RemoteListingScreen(
                     val isDefault = ctx == null || nextFilter.applying(activeBase, ctx) == activeBase
                     onAppliedFilterChanged?.invoke(if (isDefault) null else nextFilter)
                 },
+                preferFourColumnsOnTv = preferFourColumnsOnTv,
                 activePreviewId = activePreviewId,
                 onTogglePreview = onTogglePreview,
                 onOpenDetail = onOpenDetail
@@ -569,10 +579,12 @@ fun ListingResultsBody(
     library: FilmLibrary,
     gridState: LazyGridState = rememberLazyGridState(),
     onAppliedFilterChanged: ((FilmListingFilterState) -> Unit)? = null,
+    preferFourColumnsOnTv: Boolean = false,
     activePreviewId: String?,
     onTogglePreview: (String?) -> Unit,
     onOpenDetail: (Film) -> Unit
 ) {
+    val isTv = rememberIsTvDevice()
     val films by catalog.films.collectAsState()
     val cursor by catalog.cursor.collectAsState()
     val currentListingUrl by catalog.currentListingUrl.collectAsState()
@@ -580,6 +592,7 @@ fun ListingResultsBody(
     val favorites by library.favorites.collectAsState()
     val favKeys = remember(favorites) { favorites.map { it.libraryKey }.toSet() }
     val coroutineScope = rememberCoroutineScope()
+    val filterTriggerFocusRequester = remember { FocusRequester() }
 
     val filterContext = remember(currentListingUrl) {
         ListingFilterContext.resolve(currentListingUrl)
@@ -594,6 +607,14 @@ fun ListingResultsBody(
         )
     }
     var showingFilterSheet by remember(catalog) { mutableStateOf(false) }
+    var pendingFocusRestore by remember(catalog) { mutableStateOf<FocusRequester?>(null) }
+
+    TvModalFocusRestoreEffect(
+        pendingTarget = pendingFocusRestore,
+        isModalOpen = showingFilterSheet,
+        canFocusTarget = { filterContext?.supportsFilters == true },
+        onConsumed = { pendingFocusRestore = null }
+    )
 
     LaunchedEffect(currentListingUrl, filterContext) {
         if (filterContext != null) {
@@ -624,7 +645,11 @@ fun ListingResultsBody(
                     applyFilterState(filterState.copy(sort = sortValue))
                 },
                 onUpdateState = ::applyFilterState,
-                onOpenFilterSheet = { showingFilterSheet = true }
+                onOpenFilterSheet = {
+                    pendingFocusRestore = null
+                    showingFilterSheet = true
+                },
+                filterButtonModifier = Modifier.focusRequester(filterTriggerFocusRequester)
             )
         }
 
@@ -643,6 +668,7 @@ fun ListingResultsBody(
                 } else {
                     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
                         val columns = when {
+                            preferFourColumnsOnTv && isTv && maxWidth >= 780.dp -> 4
                             maxWidth >= 900.dp -> 4
                             maxWidth >= 600.dp -> 3
                             else -> 2
@@ -688,8 +714,17 @@ fun ListingResultsBody(
         FilmListingFilterSheet(
             context = filterContext,
             initialState = filterState,
-            onDismiss = { showingFilterSheet = false },
-            onApply = ::applyFilterState
+            onDismiss = {
+                if (isTv) {
+                    pendingFocusRestore = filterTriggerFocusRequester
+                }
+                showingFilterSheet = false
+            },
+            onApply = { next ->
+                applyFilterState(next)
+                pendingFocusRestore = null
+                showingFilterSheet = false
+            }
         )
     }
 }
