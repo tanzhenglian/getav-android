@@ -309,7 +309,7 @@ private const val AGE_GATE_FOCUS_WEB_BUTTON_SCRIPT = """
     if (!document.getElementById('__getav_tv_focus_style')) {
       var st = document.createElement('style');
       st.id = '__getav_tv_focus_style';
-      st.textContent = 'button:focus, a:focus, [role="button"]:focus { outline: 3px solid #ffffff !important; outline-offset: 3px !important; box-shadow: 0 0 0 5px rgba(244,63,94,0.45) !important; }';
+      st.textContent = 'button:focus, a:focus, [role="button"]:focus { outline: 3px solid #38bdf8 !important; outline-offset: 3px !important; box-shadow: 0 0 0 5px rgba(56,189,248,0.45) !important; }';
       (document.head || document.documentElement).appendChild(st);
     }
     var visible = function(el) {

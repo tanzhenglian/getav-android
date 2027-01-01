@@ -67,10 +67,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import io.github.tanzhenglian.getav.android.ui.theme.InkCard
-import io.github.tanzhenglian.getav.android.ui.theme.Rose
 import io.github.tanzhenglian.getav.android.ui.theme.SubtleBorder
 import kotlinx.coroutines.delay
 import kotlin.math.abs
+
+private val TvFocusBlue = Color(0xFF38BDF8)
+private val TvDialogFocusBlue = Color(0xFF2563EB)
 
 /**
  * 判断当前设备是否为 Android TV / 电视盒子（如小米电视 S Pro 65 寸）。
@@ -350,13 +352,12 @@ fun TvDialogTextButton(
     val activeBg = when {
         !focused -> Color.Transparent
         isDestructive -> Color(0xFFDC2626)
-        else -> Rose
+        else -> TvDialogFocusBlue
     }
-    val activeBorder = if (focused) Color.White else Color.Transparent
+    val activeBorder = if (focused) TvFocusBlue else Color.Transparent
     val activeTextColor = when {
         !enabled -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
-        focused && isDestructive -> Color.White
-        focused -> Color(0xFF2A0014)
+        focused -> Color.White
         isDestructive -> MaterialTheme.colorScheme.error
         else -> Color.White
     }
@@ -395,7 +396,7 @@ fun TvDialogTextButton(
 fun Modifier.tvFocusHighlight(
     shape: Shape = RoundedCornerShape(10.dp),
     borderWidth: Dp = 2.5.dp,
-    borderColor: Color = Rose,
+    borderColor: Color = TvFocusBlue,
     focusedContainerAlpha: Float = 0.14f,
     scaleOnFocus: Float = 1.0f
 ): Modifier = composed {
