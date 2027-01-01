@@ -10,7 +10,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -68,8 +67,12 @@ import io.github.tanzhenglian.getav.android.model.Film
 import io.github.tanzhenglian.getav.android.ui.components.CatalogContinuationFooter
 import io.github.tanzhenglian.getav.android.ui.components.CatalogSurface
 import io.github.tanzhenglian.getav.android.ui.components.FilmTile
+import io.github.tanzhenglian.getav.android.ui.components.filmGridColumns
+import io.github.tanzhenglian.getav.android.ui.components.homeFilmGridPadding
 import io.github.tanzhenglian.getav.android.ui.components.TvSafePullToRefreshBox
 import io.github.tanzhenglian.getav.android.ui.components.rememberIsTvDevice
+import io.github.tanzhenglian.getav.android.ui.components.TvRetryButton
+import io.github.tanzhenglian.getav.android.ui.components.tvActionFocus
 import io.github.tanzhenglian.getav.android.ui.components.tvFocusHighlight
 import io.github.tanzhenglian.getav.android.ui.theme.HomeTopTint
 import io.github.tanzhenglian.getav.android.ui.theme.Ink
@@ -209,12 +212,7 @@ fun HomeScreen(
                 ) {
                     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
                         val isLandscapeWide = maxWidth > maxHeight && maxWidth >= 600.dp
-                        val columns = when {
-                            isTv && maxWidth >= 780.dp -> 4
-                            maxWidth >= 900.dp -> 4
-                            maxWidth >= 600.dp -> 3
-                            else -> 2
-                        }
+                        val columns = filmGridColumns(maxWidth, isTv)
                         val hero = if (isTv) null else displayItems.firstOrNull()
                         val gridItems = when {
                             isTv -> displayItems
@@ -225,7 +223,7 @@ fun HomeScreen(
                         LazyVerticalGrid(
                             columns = GridCells.Fixed(columns),
                             state = gridState,
-                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+                            contentPadding = homeFilmGridPadding,
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                             verticalArrangement = Arrangement.spacedBy(14.dp),
                             modifier = Modifier.fillMaxSize()
@@ -343,6 +341,7 @@ private fun HomeStatusBanner(
     onRetry: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val isTv = rememberIsTvDevice()
     val showPending = pendingCount > 0
     val showVerify = !showPending && state == CatalogState.Website && !isVerificationPresented && hasDisplayFilms
     val showError = !showPending && !showVerify && state is CatalogState.Error && hasDisplayFilms
@@ -363,6 +362,7 @@ private fun HomeStatusBanner(
                     Row(
                         modifier = Modifier
                             .clip(CircleShape)
+                            .tvActionFocus(CircleShape)
                             .clickable(onClick = onApplyPending)
                             .padding(horizontal = 14.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -405,7 +405,10 @@ private fun HomeStatusBanner(
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = Rose,
-                            modifier = Modifier.clickable(onClick = onOpenVerification)
+                            modifier = Modifier
+                                .tvActionFocus()
+                                .clickable(onClick = onOpenVerification)
+                                .then(if (isTv) Modifier.padding(horizontal = 6.dp, vertical = 4.dp) else Modifier)
                         )
                     }
                 }
@@ -429,15 +432,22 @@ private fun HomeStatusBanner(
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = Color.White,
-                            modifier = Modifier.clickable(onClick = onOpenVerification)
+                            modifier = Modifier
+                                .tvActionFocus()
+                                .clickable(onClick = onOpenVerification)
+                                .then(if (isTv) Modifier.padding(horizontal = 6.dp, vertical = 4.dp) else Modifier)
                         )
-                        Text(
-                            text = "重试",
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = Rose,
-                            modifier = Modifier.clickable(onClick = onRetry)
-                        )
+                        if (isTv) {
+                            TvRetryButton(onClick = onRetry, text = "重试")
+                        } else {
+                            Text(
+                                text = "重试",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Rose,
+                                modifier = Modifier.clickable(onClick = onRetry)
+                            )
+                        }
                     }
                 }
             }

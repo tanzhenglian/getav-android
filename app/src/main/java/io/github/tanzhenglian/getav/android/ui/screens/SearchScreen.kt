@@ -21,6 +21,7 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -62,12 +63,15 @@ import io.github.tanzhenglian.getav.android.data.SearchScriptHelper
 import io.github.tanzhenglian.getav.android.model.Film
 import io.github.tanzhenglian.getav.android.ui.components.EmptyStateView
 import io.github.tanzhenglian.getav.android.ui.components.FilmTile
+import io.github.tanzhenglian.getav.android.ui.components.filmGridColumns
+import io.github.tanzhenglian.getav.android.ui.components.homeFilmGridPadding
 import io.github.tanzhenglian.getav.android.ui.components.ListingFilterContext
 import io.github.tanzhenglian.getav.android.ui.components.ListingOptionsButton
 import io.github.tanzhenglian.getav.android.ui.components.TvDialogTextButton
 import io.github.tanzhenglian.getav.android.ui.components.TvModalFocusRestoreEffect
 import io.github.tanzhenglian.getav.android.ui.components.TvSafeAlertDialog
 import io.github.tanzhenglian.getav.android.ui.components.rememberIsTvDevice
+import io.github.tanzhenglian.getav.android.ui.components.tvActionFocus
 import io.github.tanzhenglian.getav.android.ui.components.tvFocusHighlight
 import io.github.tanzhenglian.getav.android.ui.theme.Ink
 import io.github.tanzhenglian.getav.android.ui.theme.InkCard
@@ -191,7 +195,7 @@ fun SearchScreen(
                 leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
                 trailingIcon = {
                     if (query.isNotEmpty()) {
-                        IconButton(onClick = { onQueryChange("") }) {
+                        IconButton(modifier = Modifier.tvActionFocus(CircleShape), onClick = { onQueryChange("") }) {
                             Icon(Icons.Default.Close, contentDescription = "清空")
                         }
                     }
@@ -279,7 +283,7 @@ fun SearchScreen(
                                         )
                                         IconButton(
                                             onClick = { library.removeSearch(item) },
-                                            modifier = Modifier.size(32.dp)
+                                            modifier = Modifier.size(32.dp).tvActionFocus(CircleShape)
                                         ) {
                                             Icon(
                                                 imageVector = Icons.Default.DeleteOutline,
@@ -306,14 +310,10 @@ fun SearchScreen(
                     }
                     localMatches.isNotEmpty() -> {
                         BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-                            val columns = when {
-                                maxWidth >= 900.dp -> 4
-                                maxWidth >= 600.dp -> 3
-                                else -> 2
-                            }
+                            val columns = filmGridColumns(maxWidth, isTv)
                             LazyVerticalGrid(
                                 columns = GridCells.Fixed(columns),
-                                contentPadding = PaddingValues(16.dp),
+                                contentPadding = if (isTv) homeFilmGridPadding else PaddingValues(16.dp),
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 verticalArrangement = Arrangement.spacedBy(14.dp),
                                 modifier = Modifier.fillMaxSize()
@@ -329,7 +329,7 @@ fun SearchScreen(
                                             fontWeight = FontWeight.SemiBold,
                                             modifier = Modifier.weight(1f)
                                         )
-                                        TextButton(onClick = {
+                                        TextButton(modifier = Modifier.tvActionFocus(), onClick = {
                                             keyboard?.hide()
                                             onSubmitSearch(term)
                                         }) {

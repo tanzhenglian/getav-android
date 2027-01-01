@@ -220,14 +220,18 @@ fun CatalogContinuationFooter(catalog: CatalogSession) {
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         Spacer(modifier = Modifier.height(6.dp))
-                        OutlinedButton(onClick = { catalog.loadMore(retrying = true) }) {
-                            Text("重试")
+                        if (rememberIsTvDevice()) {
+                            TvRetryButton(onClick = { catalog.loadMore(retrying = true) }, text = "重试")
+                        } else {
+                            OutlinedButton(onClick = { catalog.loadMore(retrying = true) }) {
+                                Text("重试")
+                            }
                         }
                     }
                 }
             }
             CatalogContinuationState.Verify -> {
-                OutlinedButton(onClick = { catalog.openSiteVerification() }) {
+                OutlinedButton(modifier = Modifier.tvActionFocus(CircleShape), onClick = { catalog.openSiteVerification() }) {
                     Text("完成站点验证以继续浏览")
                 }
             }
@@ -288,6 +292,7 @@ fun ListingOptionsButton(
                 controls.sorts.forEach { option ->
                     val selected = option.name == controls.selectedSort
                     DropdownMenuItem(
+                        modifier = Modifier.tvActionFocus(),
                         text = { Text(option.name) },
                         trailingIcon = if (selected) {
                             { Icon(Icons.Default.Check, contentDescription = null, tint = Rose) }
@@ -304,6 +309,7 @@ fun ListingOptionsButton(
             }
             if (hasJump) {
                 DropdownMenuItem(
+                    modifier = Modifier.tvActionFocus(),
                     text = { Text("跳至页码（当前第 $currentPage 页）") },
                     leadingIcon = { Icon(Icons.Default.Tag, contentDescription = null) },
                     onClick = {
@@ -457,8 +463,9 @@ fun LoadErrorView(
     }
 }
 
+/** 电视重试操作统一使用刷新图标和蓝色聚焦背景，保留各入口的文字与回调。 */
 @Composable
-private fun TvRetryButton(onClick: () -> Unit) {
+internal fun TvRetryButton(onClick: () -> Unit, text: String = "重新载入") {
     val interactionSource = remember { MutableInteractionSource() }
     val interactionFocused by interactionSource.collectIsFocusedAsState()
     var eventFocused by remember { mutableStateOf(false) }
@@ -490,7 +497,7 @@ private fun TvRetryButton(onClick: () -> Unit) {
             modifier = Modifier.size(18.dp)
         )
         Text(
-            text = "重新载入",
+            text = text,
             color = Color.White,
             style = MaterialTheme.typography.labelLarge,
             fontWeight = if (focused) FontWeight.SemiBold else FontWeight.Medium
