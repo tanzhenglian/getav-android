@@ -95,7 +95,8 @@ private sealed class AppRoute {
         val link: CatalogLink,
         val routeId: Long = nextCollectionRouteId(),
         val appliedFilter: FilmListingFilterState? = null,
-        val appliedPage: Int? = null
+        val appliedPage: Int? = null,
+        val preferFourColumnsOnTv: Boolean = false
     ) : AppRoute()
     data class Directory(val link: CatalogLink, val page: CatalogPage) : AppRoute()
     data object DomainSettings : AppRoute()
@@ -278,12 +279,12 @@ fun GetAVAppRoot(
         LocalTvModalOverlayController provides if (isTv) tvModalController else null
     ) {
     Box(modifier = Modifier.fillMaxSize().background(Ink)) {
-        // 锚点首页 WebView 始终挂载于不透明背景之下；电视端缩至 1dp 避免整屏 1080p Chromium 图层常驻合成拖慢帧率
+        // 锚点首页 WebView 始终挂载于不透明背景之下；电视端压至 480dp×1dp，既避免整屏 1080p Chromium 图层常驻合成，又防止 1dp 宽度导致弹出验证页视觉视口异常放大
         if (!homeVerificationPresented) {
             WebViewContainer(
                 webView = homeCatalog.webView,
                 modifier = if (isTv) {
-                    Modifier.size(1.dp).alpha(0.01f)
+                    Modifier.size(width = 480.dp, height = 1.dp).alpha(0.01f)
                 } else {
                     Modifier.fillMaxSize()
                 },
@@ -427,6 +428,7 @@ fun GetAVAppRoot(
                             initialAppliedPage = route.appliedPage,
                             onAppliedFilterChanged = { updateCollectionFilter(route.routeId, it) },
                             onAppliedPageChanged = { updateCollectionPage(route.routeId, it) },
+                            preferFourColumnsOnTv = route.preferFourColumnsOnTv,
                             activePreviewId = activePreviewId,
                             onTogglePreview = { activePreviewId = it },
                             onBack = ::pop,
@@ -478,7 +480,7 @@ fun GetAVAppRoot(
                         AppTab.DISCOVER -> DiscoverScreen(
                             catalog = homeCatalog,
                             listState = discoverListState,
-                            onOpenCollection = { push(AppRoute.Collection(it)) },
+                            onOpenCollection = { push(AppRoute.Collection(it, preferFourColumnsOnTv = true)) },
                             onOpenDirectory = { link, page -> push(AppRoute.Directory(link, page)) },
                             onOpenVerification = {
                                 currentTab = AppTab.HOME

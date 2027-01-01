@@ -511,7 +511,8 @@ fun FilmListingFilterBar(
     onSelectSort: (String) -> Unit,
     onUpdateState: (FilmListingFilterState) -> Unit,
     onOpenFilterSheet: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    filterButtonModifier: Modifier = Modifier
 ) {
     val activeCount = state.activeFilterCount(context)
     val chips = state.activeChips(context)
@@ -545,7 +546,8 @@ fun FilmListingFilterBar(
                 Spacer(modifier = Modifier.width(8.dp))
                 FilterTriggerButton(
                     activeCount = activeCount,
-                    onClick = onOpenFilterSheet
+                    onClick = onOpenFilterSheet,
+                    modifier = filterButtonModifier
                 )
             }
         }
@@ -792,10 +794,7 @@ fun FilmListingFilterSheet(
                     modifier = Modifier.weight(1f)
                 )
                 TextButton(
-                    onClick = {
-                        onApply(draft)
-                        onDismiss()
-                    },
+                    onClick = { onApply(draft) },
                     modifier = Modifier.tvFocusHighlight(shape = RoundedCornerShape(8.dp), borderWidth = 2.dp)
                 ) {
                     Text("完成", color = Rose, fontWeight = FontWeight.SemiBold)

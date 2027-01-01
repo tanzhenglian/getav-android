@@ -2,6 +2,7 @@ package io.github.tanzhenglian.getav.android.web
 
 import android.content.Context
 import android.net.Uri
+import android.os.Looper
 import android.util.Log
 import android.webkit.WebSettings
 import androidx.annotation.OptIn
@@ -14,19 +15,26 @@ import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.common.VideoSize
+import androidx.media3.common.text.CueGroup
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.FileDataSource
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.Renderer
 import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.text.TextOutput
+import androidx.media3.exoplayer.text.TextRenderer
 import androidx.media3.exoplayer.trackselection.AdaptiveTrackSelection
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
+import androidx.media3.extractor.text.Subtitle
+import androidx.media3.extractor.text.webvtt.WebvttParser
 import io.github.tanzhenglian.getav.android.cast.CastMediaSource
 import io.github.tanzhenglian.getav.android.data.OfflineDownloadRules
 import io.github.tanzhenglian.getav.android.data.OfflineMovieRecord
@@ -34,6 +42,7 @@ import io.github.tanzhenglian.getav.android.data.OfflineQualityVariant
 import io.github.tanzhenglian.getav.android.data.SiteRules
 import io.github.tanzhenglian.getav.android.model.PlayerPreferences
 import io.github.tanzhenglian.getav.android.model.ResolvedFilmMedia
+import io.github.tanzhenglian.getav.android.ui.components.isTvDevice
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -45,6 +54,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import java.io.File
@@ -161,6 +171,34 @@ object MediaPlaybackDecisions {
             PlayerHttpRecovery.RateLimited, PlayerHttpRecovery.IpBanned -> true
             PlayerHttpRecovery.AuthDenied, PlayerHttpRecovery.Generic -> false
         }
+    }
+
+    /**
+     * 仅电视端在线完整播放 HLS 且带外置 VTT 字幕时，改用 SingleSampleMediaSource 路径，
+     * 避免 Media3 1.6.1 ProgressiveMediaPeriod 慢字幕阻塞 CompositeSequenceableLoader 调度后续视频分片。
+     */
+    fun shouldUseNonBlockingExternalVtt(
+        isTv: Boolean,
+        isHls: Boolean,
+        hasExternalSubtitles: Boolean,
+        isExcerpt: Boolean
+    ): Boolean = isTv && isHls && hasExternalSubtitles && !isExcerpt
+
+    /**
+     * 从 MergingMediaPeriod 合并后的字幕轨 format.id（"1:"..）解析外置 VTT 在 FilmSource.subtitles 中的下标。
+     * 主视频源占索引 0，外置字幕从 1 开始；非外置 VTT 或越界返回 null。
+     */
+    fun resolveSelectedExternalSubtitleIndex(
+        formatId: String?,
+        sampleMimeType: String?,
+        subtitleCount: Int
+    ): Int? {
+        if (subtitleCount <= 0 || sampleMimeType != MimeTypes.TEXT_VTT || formatId.isNullOrBlank()) {
+            return null
+        }
+        val childIndex = formatId.substringBefore(':').toIntOrNull() ?: return null
+        val subtitleIndex = childIndex - 1
+        return subtitleIndex.takeIf { it in 0 until subtitleCount }
     }
 }
 
@@ -373,6 +411,8 @@ class MediaPlaybackSession(
     private val _downloadableVariants = MutableStateFlow<List<OfflineQualityVariant>>(emptyList())
     val downloadableVariants: StateFlow<List<OfflineQualityVariant>> = _downloadableVariants.asStateFlow()
 
+    private val isTv: Boolean = isTvDevice(appContext)
+    private var tvTextOutput: TextOutput? = null
     private val trackSelector: DefaultTrackSelector
     private val bandwidthMeter: DefaultBandwidthMeter
     val player: ExoPlayer
@@ -391,6 +431,10 @@ class MediaPlaybackSession(
     private var offlineRecordContext: Pair<OfflineMovieRecord, File>? = null
     private var forceBypassManifestCache = false
     private var lastVideoGroups: List<Tracks.Group> = emptyList()
+    private var usingNonBlockingExternalVtt = false
+    // 只保留当前字幕文件的解析结果，切换片源时释放。
+    private var pausedSubtitle: Pair<ByteArray, Subtitle>? = null
+    private var pausedSubtitleJob: Job? = null
     @Volatile
     private var sniffedHls: SniffedHlsRequest? = null
     @Volatile
@@ -442,11 +486,30 @@ class MediaPlaybackSession(
                 .build()
         }
 
-        player = ExoPlayer.Builder(appContext)
+        val playerBuilder = ExoPlayer.Builder(appContext)
             .setTrackSelector(trackSelector)
             .setBandwidthMeter(bandwidthMeter)
             .setLoadControl(loadControl)
-            .build()
+        if (isTv && excerptLengthSec == null) {
+            // 配合 TV 在线外置 VTT 走 SingleSampleMediaSource，为 Media3 1.6.1 TextRenderer 开启旧式字幕解码兼容
+            val tvRenderersFactory = object : DefaultRenderersFactory(appContext) {
+                override fun buildTextRenderers(
+                    context: Context,
+                    output: TextOutput,
+                    outputLooper: Looper,
+                    extensionRendererMode: Int,
+                    out: ArrayList<Renderer>
+                ) {
+                    tvTextOutput = output
+                    val renderer = TextRenderer(output, outputLooper)
+                    @Suppress("DEPRECATION")
+                    renderer.experimentalSetLegacyDecodingEnabled(true)
+                    out.add(renderer)
+                }
+            }
+            playerBuilder.setRenderersFactory(tvRenderersFactory)
+        }
+        player = playerBuilder.build()
         // 默认允许 ±1 秒关键帧容差（与 iOS 对齐），大幅加快拖动与连续快进恢复速度
         player.setSeekParameters(FAST_SEEK_PARAMETERS)
 
@@ -548,7 +611,72 @@ class MediaPlaybackSession(
                     _activeVideoHeight.value = videoSize.height
                 }
             }
+
+            override fun onEvents(player: Player, events: Player.Events) {
+                if (!usingNonBlockingExternalVtt || !events.containsAny(
+                        Player.EVENT_CUES, Player.EVENT_POSITION_DISCONTINUITY,
+                        Player.EVENT_PLAYBACK_STATE_CHANGED, Player.EVENT_IS_LOADING_CHANGED,
+                        Player.EVENT_TRACKS_CHANGED
+                    )
+                ) return
+                restorePausedSubtitle()
+            }
         })
+    }
+
+    // 暂停定位会清空旧字幕，旧版 TextRenderer 在恢复播放前不会主动输出新字幕。
+    private fun pausedSubtitleBytes(): ByteArray? {
+        if (!active || !usingNonBlockingExternalVtt || player.playWhenReady ||
+            player.playbackState != Player.STATE_READY || player.currentCues.cues.isNotEmpty()
+        ) return null
+        val url = resolveSelectedExternalSubtitleUrl(player.currentTracks, source ?: return null) ?: return null
+        return activeMediaLoader?.cachedSubtitleBytes(url)
+    }
+
+    private fun restorePausedSubtitle() {
+        val bytes = pausedSubtitleBytes() ?: return
+        val output = tvTextOutput ?: return
+        pausedSubtitleJob?.cancel()
+        pausedSubtitleJob = scope.launch {
+            val subtitle = pausedSubtitle?.takeIf { it.first === bytes }?.second
+                ?: withContext(Dispatchers.Default) {
+                    runCatching { WebvttParser().parseToLegacySubtitle(bytes, 0, bytes.size) }
+                        .onFailure { Log.e("GetAV", "暂停定位时解析 VTT 失败", it) }
+                        .getOrNull()
+                } ?: return@launch
+            // 后台解析期间可能已恢复播放、切轨或换片，按最新播放位置重新取字幕。
+            if (pausedSubtitleBytes() !== bytes) return@launch
+            pausedSubtitle = bytes to subtitle
+            val positionUs = player.currentPosition * 1000L
+            val cues = subtitle.getCues(positionUs)
+            if (cues.isNotEmpty()) output.onCues(CueGroup(cues, positionUs))
+        }
+    }
+
+    private fun clearPausedSubtitleRestoreState() {
+        usingNonBlockingExternalVtt = false
+        pausedSubtitleJob?.cancel()
+        pausedSubtitleJob = null
+        pausedSubtitle = null
+    }
+
+    private fun resolveSelectedExternalSubtitleUrl(tracks: Tracks, filmSource: FilmSource): String? {
+        val subtitles = filmSource.subtitles
+        if (subtitles.isEmpty()) return null
+        for (group in tracks.groups) {
+            if (group.type != C.TRACK_TYPE_TEXT) continue
+            for (trackIndex in 0 until group.length) {
+                if (!group.isTrackSelected(trackIndex)) continue
+                val format = group.getTrackFormat(trackIndex)
+                val subtitleIndex = MediaPlaybackDecisions.resolveSelectedExternalSubtitleIndex(
+                    formatId = format.id,
+                    sampleMimeType = format.sampleMimeType,
+                    subtitleCount = subtitles.size
+                ) ?: continue
+                return subtitles[subtitleIndex].url
+            }
+        }
+        return null
     }
 
     private fun updateVideoTracks(tracks: Tracks) {
@@ -757,6 +885,7 @@ class MediaPlaybackSession(
         unloadToBlank()
         activeMediaLoader?.release()
         activeMediaLoader = null
+        clearPausedSubtitleRestoreState()
 
         val playlistFile = File(movieDir, "index.m3u8")
         if (!playlistFile.isFile || playlistFile.length() <= 0L) {
@@ -1126,6 +1255,14 @@ class MediaPlaybackSession(
         }
         val mediaItem = mediaItemBuilder.build()
 
+        val useNonBlockingVtt = MediaPlaybackDecisions.shouldUseNonBlockingExternalVtt(
+            isTv = isTv,
+            isHls = filmSource.isHls,
+            hasExternalSubtitles = filmSource.subtitles.isNotEmpty(),
+            isExcerpt = excerptLengthSec != null
+        )
+        clearPausedSubtitleRestoreState()
+        usingNonBlockingExternalVtt = useNonBlockingVtt
         val loadErrorPolicy = NoRateLimitRetryLoadErrorHandlingPolicy()
         val mediaSource = if (filmSource.isHls && filmSource.subtitles.isEmpty()) {
             HlsMediaSource.Factory(dataSourceFactory)
@@ -1133,9 +1270,13 @@ class MediaPlaybackSession(
                 .setAllowChunklessPreparation(true)
                 .createMediaSource(mediaItem)
         } else {
-            DefaultMediaSourceFactory(dataSourceFactory)
+            val factory = DefaultMediaSourceFactory(dataSourceFactory)
                 .setLoadErrorHandlingPolicy(loadErrorPolicy)
-                .createMediaSource(mediaItem)
+            if (useNonBlockingVtt) {
+                @Suppress("DEPRECATION")
+                factory.experimentalParseSubtitlesDuringExtraction(false)
+            }
+            factory.createMediaSource(mediaItem)
         }
 
         // 直接按所选画质起播（默认最高清原画直出，不先降级到 480p 避免起播糊屏与中途切轨顿挫）
@@ -1430,6 +1571,7 @@ class MediaPlaybackSession(
         }
         activeMediaLoader?.release()
         activeMediaLoader = null
+        clearPausedSubtitleRestoreState()
         lastVideoGroups = emptyList()
         _videoQualityOptions.value = emptyList()
         _activeVideoHeight.value = null
@@ -1466,6 +1608,7 @@ class MediaPlaybackSession(
         timelineJob?.cancel()
         timelineJob = null
         resetResolutionState()
+        tvTextOutput = null
         player.release()
         scope.cancel()
         destroy()

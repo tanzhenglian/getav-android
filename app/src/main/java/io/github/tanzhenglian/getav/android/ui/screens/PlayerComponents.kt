@@ -80,6 +80,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
@@ -176,6 +177,7 @@ fun InlinePlayerStage(
     onBack: () -> Unit,
     onToggleFullscreen: () -> Unit,
     onShowJump: () -> Unit,
+    jumpDialogOpen: Boolean = false,
     onConfirmSite: () -> Unit,
     isFavorite: Boolean = false,
     onToggleFavorite: (() -> Unit)? = null,
@@ -207,6 +209,7 @@ fun InlinePlayerStage(
     val playerFocusRequester = remember { FocusRequester() }
     val tvOverlayPlayFocusRequester = remember { FocusRequester() }
     var playerSelfFocused by remember { mutableStateOf(false) }
+    var playerChildFocused by remember { mutableStateOf(false) }
     var lastRemoteSkipMs by remember { mutableLongStateOf(0L) }
     var controlsVisible by remember { mutableStateOf(!isTvMinimalFullscreen) }
     var hideJob by remember { mutableStateOf<Job?>(null) }
@@ -217,6 +220,7 @@ fun InlinePlayerStage(
     var optionsMenuOpen by remember { mutableStateOf(false) }
     var speedMenuOpen by remember { mutableStateOf(false) }
     var qualityMenuOpen by remember { mutableStateOf(false) }
+    var wasJumpDialogOpen by remember { mutableStateOf(false) }
 
     val qualityBadgeLabel = remember(activeVideoHeight, selectedQuality) {
         VideoQualityRules.shortBadgeLabel(activeVideoHeight, selectedQuality)
@@ -237,7 +241,9 @@ fun InlinePlayerStage(
 
     fun scheduleAutoHide() {
         cancelAutoHide()
-        if ((!playing && !buffering) || mode != PlaybackMode.Native || scrubValue != null) return
+        if ((!playing && !buffering) || mode != PlaybackMode.Native || scrubValue != null ||
+            (isTvMinimalFullscreen && jumpDialogOpen)
+        ) return
         hideJob = coroutineScope.launch {
             delay(3500L)
             if ((playing || buffering) && scrubValue == null) {
@@ -269,6 +275,22 @@ fun InlinePlayerStage(
         }
     }
 
+    LaunchedEffect(isTvMinimalFullscreen, jumpDialogOpen, mode) {
+        if (!isTvMinimalFullscreen || mode != PlaybackMode.Native) {
+            wasJumpDialogOpen = jumpDialogOpen
+            return@LaunchedEffect
+        }
+        if (jumpDialogOpen) {
+            wasJumpDialogOpen = true
+            cancelAutoHide()
+        } else if (wasJumpDialogOpen) {
+            wasJumpDialogOpen = false
+            if (controlsVisible && !optionsMenuOpen && !speedMenuOpen && !qualityMenuOpen) {
+                scheduleAutoHide()
+            }
+        }
+    }
+
     LaunchedEffect(isTv, isFullscreen, showOverlay, mode) {
         if (!isTv || mode != PlaybackMode.Native) return@LaunchedEffect
         if (isTvMinimalFullscreen && showOverlay) {
@@ -293,6 +315,14 @@ fun InlinePlayerStage(
             if (boostingSpeed) session.setRate(rate)
         }
     }
+
+    val playerContainerFocusable = TvRemoteKeyDecisions.shouldAllowPlayerContainerFocus(
+        isTv = isTv,
+        isFullscreen = isFullscreen,
+        overlayVisible = showOverlay,
+        isNativeMode = mode == PlaybackMode.Native,
+        hasChildFocus = playerChildFocused
+    )
 
     Box(
         modifier = modifier
@@ -384,7 +414,12 @@ fun InlinePlayerStage(
                 if (playerSelfFocused != state.isFocused) {
                     playerSelfFocused = state.isFocused
                 }
+                val nextChildFocused = state.hasFocus && !state.isFocused
+                if (playerChildFocused != nextChildFocused) {
+                    playerChildFocused = nextChildFocused
+                }
             }
+            .focusProperties { canFocus = playerContainerFocusable }
             .focusable()
     ) {
         if (mode == PlaybackMode.Loading && hasWebView) {

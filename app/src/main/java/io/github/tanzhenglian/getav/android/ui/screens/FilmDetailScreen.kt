@@ -471,6 +471,7 @@ fun FilmDetailScreen(
                 onBack = onBack,
                 onToggleFullscreen = { isFullscreen = false },
                 onShowJump = { showJumpDialog = true },
+                jumpDialogOpen = showJumpDialog,
                 onConfirmSite = { confirmingSite = true },
                 isFavorite = isFavorite,
                 onToggleFavorite = { library.toggleFavorite(film) },

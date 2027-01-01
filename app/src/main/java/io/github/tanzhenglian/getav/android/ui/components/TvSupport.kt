@@ -48,6 +48,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
@@ -150,6 +151,28 @@ class TvModalOverlayController {
 }
 
 val LocalTvModalOverlayController = staticCompositionLocalOf<TvModalOverlayController?> { null }
+
+/**
+ * 电视端弹窗或筛选浮层关闭后，待主窗口顶层模态层移除并在下一帧恢复原触发控件焦点。
+ */
+@Composable
+fun TvModalFocusRestoreEffect(
+    pendingTarget: FocusRequester?,
+    isModalOpen: Boolean,
+    canFocusTarget: (FocusRequester) -> Boolean = { true },
+    onConsumed: () -> Unit
+) {
+    val hasActiveTvModal = LocalTvModalOverlayController.current?.hasActiveModal == true
+    LaunchedEffect(pendingTarget, isModalOpen, hasActiveTvModal) {
+        if (pendingTarget != null && !isModalOpen && !hasActiveTvModal) {
+            withFrameNanos { }
+            if (canFocusTarget(pendingTarget)) {
+                runCatching { pendingTarget.requestFocus() }
+            }
+            onConsumed()
+        }
+    }
+}
 
 /**
  * 电视端固定居中弹窗容器：替代会随方向键/滚轮下滑收起的 ModalBottomSheet，
@@ -483,6 +506,19 @@ object TvRemoteKeyDecisions {
         overlayVisible: Boolean,
         isNativeMode: Boolean
     ): Boolean = isTv && isFullscreen && !overlayVisible && isNativeMode
+
+    /**
+     * 电视原生全屏控栏可见，或小窗控栏子按钮获焦时，将外层播放器容器设为不可直接获焦，
+     * 避免子按钮获焦时 Compose 将返回键映射为 FocusDirection.Exit 退到父容器而吞掉第一次返回；
+     * 小窗无子按钮获焦时仍保持容器自身可获焦（支持 OK 键进全屏）。
+     */
+    fun shouldAllowPlayerContainerFocus(
+        isTv: Boolean,
+        isFullscreen: Boolean,
+        overlayVisible: Boolean,
+        isNativeMode: Boolean,
+        hasChildFocus: Boolean = false
+    ): Boolean = !(isTv && overlayVisible && isNativeMode && (isFullscreen || hasChildFocus))
 
     /**
      * 长按快进 repeat 节流：首次点按（repeatCount == 0）零延迟响应；
