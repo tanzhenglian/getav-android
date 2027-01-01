@@ -82,6 +82,8 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.media3.common.util.UnstableApi
+import io.github.tanzhenglian.getav.android.cast.DlnaDevice
+import io.github.tanzhenglian.getav.android.cast.TvCastManager
 import io.github.tanzhenglian.getav.android.data.FilmLibrary
 import io.github.tanzhenglian.getav.android.data.OfflineDownloadManager
 import io.github.tanzhenglian.getav.android.data.OfflineDownloadRules
@@ -156,6 +158,10 @@ fun FilmDetailScreen(
         offlineRecords.firstOrNull { it.id == originalFilm.libraryKey }
     }
 
+    val castManager = remember(context) { TvCastManager.getInstance(context) }
+    val castState by castManager.state.collectAsState()
+    val isCastingThisFilm = castState.isCasting && castState.activeFilmId == originalFilm.libraryKey
+
     val rate by library.playerRate.collectAsState()
     val favorites by library.favorites.collectAsState()
     val cardPreviews by library.cardPreviews.collectAsState()
@@ -195,6 +201,8 @@ fun FilmDetailScreen(
     var showQualityPicker by remember { mutableStateOf(false) }
     var showOfflineActions by remember { mutableStateOf(false) }
     var downloadNotice by remember { mutableStateOf<String?>(null) }
+    var showCastDialog by remember { mutableStateOf(false) }
+    var castNotice by remember { mutableStateOf<String?>(null) }
 
     val latestFilm by rememberUpdatedState(film)
     val latestRate by rememberUpdatedState(rate)
@@ -235,9 +243,60 @@ fun FilmDetailScreen(
     }
 
     fun saveProgress() {
+        val currentCast = castManager.state.value
+        if (currentCast.isCasting && currentCast.activeFilmId == originalFilm.libraryKey && currentCast.positionSeconds > 0.0) {
+            val dur = maxOf(currentCast.durationSeconds, playback.timeline.value.duration)
+            library.recordWatch(latestFilm, seconds = currentCast.positionSeconds, duration = dur)
+            return
+        }
         if (!playback.hasPlayed.value) return
         val tl = playback.timeline.value
         library.recordWatch(latestFilm, seconds = tl.elapsed, duration = tl.duration)
+    }
+
+    fun openCastPicker() {
+        showCastDialog = true
+        castManager.scanDevices()
+    }
+
+    fun startCastToDevice(device: DlnaDevice) {
+        val castSource = playback.activeCastSource(
+            filmId = originalFilm.libraryKey,
+            title = latestFilm.title
+        )
+        if (castSource == null) {
+            showCastDialog = false
+            castNotice = "片源仍在加载中，请稍候开始播放后再投屏。"
+            return
+        }
+        playback.pause()
+        val currentCast = castManager.state.value
+        val startSec = if (currentCast.isCasting && currentCast.activeFilmId == originalFilm.libraryKey) {
+            currentCast.positionSeconds
+        } else {
+            playback.timeline.value.elapsed
+        }
+        val knownDur = maxOf(currentCast.durationSeconds, playback.timeline.value.duration)
+        castManager.startCasting(
+            device = device,
+            source = castSource,
+            startSeconds = startSec,
+            knownDurationSeconds = knownDur
+        )
+        showCastDialog = false
+    }
+
+    fun stopCastAndSyncLocal() {
+        val currentCast = castManager.state.value
+        val wasThisFilm = currentCast.activeFilmId == originalFilm.libraryKey
+        val knownDur = maxOf(currentCast.durationSeconds, playback.timeline.value.duration)
+        val syncedSeconds = castManager.stopCasting()
+        if (wasThisFilm) {
+            if (syncedSeconds > 0.0) {
+                library.recordWatch(latestFilm, seconds = syncedSeconds, duration = knownDur)
+            }
+            playback.syncPositionFromCast(syncedSeconds, autoResume = true)
+        }
     }
 
     FullscreenOrientationEffect(isFullscreen = isFullscreen)
@@ -338,8 +397,16 @@ fun FilmDetailScreen(
     }
 
     LaunchedEffect(rate) { playback.setRate(rate) }
+    LaunchedEffect(isCastingThisFilm, playbackMode) {
+        if (isCastingThisFilm && playbackMode == PlaybackMode.Native) {
+            playback.pause()
+        }
+    }
     LaunchedEffect(hasPlayed) { if (hasPlayed) saveProgress() }
     LaunchedEffect((timeline.elapsed / 15.0).toInt()) { saveProgress() }
+    LaunchedEffect((castState.positionSeconds / 15.0).toInt(), isCastingThisFilm) {
+        if (isCastingThisFilm) saveProgress()
+    }
     LaunchedEffect(playbackMode) {
         if (playbackMode is PlaybackMode.Error) {
             isFullscreen = false
@@ -391,6 +458,13 @@ fun FilmDetailScreen(
                 onToggleFullscreen = { isFullscreen = false },
                 onShowJump = { showJumpDialog = true },
                 onConfirmSite = { confirmingSite = true },
+                castState = castState,
+                onOpenCastPicker = ::openCastPicker,
+                onCastTogglePlayPause = { castManager.togglePlayPause() },
+                onCastSeek = { castManager.seekTo(it) },
+                onCastSkip = { castManager.skipBy(it) },
+                onCastAdjustVolume = { castManager.adjustVolume(it) },
+                onStopCast = ::stopCastAndSyncLocal,
                 modifier = Modifier.fillMaxSize()
             )
         } else {
@@ -413,6 +487,13 @@ fun FilmDetailScreen(
                             onToggleFullscreen = { isFullscreen = true },
                             onShowJump = { showJumpDialog = true },
                             onConfirmSite = { confirmingSite = true },
+                            castState = castState,
+                            onOpenCastPicker = ::openCastPicker,
+                            onCastTogglePlayPause = { castManager.togglePlayPause() },
+                            onCastSeek = { castManager.seekTo(it) },
+                            onCastSkip = { castManager.skipBy(it) },
+                            onCastAdjustVolume = { castManager.adjustVolume(it) },
+                            onStopCast = ::stopCastAndSyncLocal,
                             modifier = Modifier
                                 .fillMaxWidth(0.58f)
                                 .fillMaxHeight()
@@ -506,6 +587,13 @@ fun FilmDetailScreen(
                             onToggleFullscreen = { isFullscreen = true },
                             onShowJump = { showJumpDialog = true },
                             onConfirmSite = { confirmingSite = true },
+                            castState = castState,
+                            onOpenCastPicker = ::openCastPicker,
+                            onCastTogglePlayPause = { castManager.togglePlayPause() },
+                            onCastSeek = { castManager.seekTo(it) },
+                            onCastSkip = { castManager.skipBy(it) },
+                            onCastAdjustVolume = { castManager.adjustVolume(it) },
+                            onStopCast = ::stopCastAndSyncLocal,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(playerHeight)
@@ -633,6 +721,30 @@ fun FilmDetailScreen(
             confirmButton = {
                 TextButton(onClick = { downloadNotice = null }) { Text("知道了") }
             }
+        )
+    }
+
+    castNotice?.let { message ->
+        AlertDialog(
+            onDismissRequest = { castNotice = null },
+            title = { Text("暂时无法投屏") },
+            text = { Text(message) },
+            confirmButton = {
+                TextButton(onClick = { castNotice = null }) { Text("知道了") }
+            }
+        )
+    }
+
+    if (showCastDialog) {
+        TvCastDeviceDialog(
+            castState = castState,
+            onDismiss = {
+                showCastDialog = false
+                castManager.clearError()
+            },
+            onRescan = { castManager.scanDevices() },
+            onSelectDevice = ::startCastToDevice,
+            onStopCast = ::stopCastAndSyncLocal
         )
     }
 }

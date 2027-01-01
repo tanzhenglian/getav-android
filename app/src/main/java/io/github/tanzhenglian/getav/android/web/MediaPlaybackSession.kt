@@ -27,6 +27,7 @@ import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
+import io.github.tanzhenglian.getav.android.cast.CastMediaSource
 import io.github.tanzhenglian.getav.android.data.OfflineDownloadRules
 import io.github.tanzhenglian.getav.android.data.OfflineMovieRecord
 import io.github.tanzhenglian.getav.android.data.OfflineQualityVariant
@@ -667,6 +668,58 @@ class MediaPlaybackSession(
     fun activeDownloadContext(): Pair<FilmSource, SubtitleTrack?>? {
         val current = source ?: return null
         return current to current.subtitles.firstOrNull()
+    }
+
+    /**
+     * 构造当前影片可供 DLNA 电视投屏的媒体源（优先离线目录，否则选取在线清晰度档位与字幕缓存）。
+     */
+    fun activeCastSource(filmId: String, title: String): CastMediaSource? {
+        val offlineCtx = offlineRecordContext
+        if (offlineCtx != null && File(offlineCtx.second, "index.m3u8").isFile) {
+            return CastMediaSource.OfflineDirectory(
+                filmId = filmId,
+                title = title,
+                movieDir = offlineCtx.second,
+                hasSubtitle = offlineCtx.first.hasSubtitle,
+                qualityLabel = "离线 · ${offlineCtx.first.qualityLabel}"
+            )
+        }
+        val current = source ?: return null
+        val variants = _downloadableVariants.value
+        val selected = _selectedQuality.value
+        val chosenVariant = when {
+            variants.isEmpty() -> null
+            selected is VideoQualitySelection.Fixed && selected.height > 0 -> {
+                variants.firstOrNull { it.height == selected.height } ?: variants.first()
+            }
+            else -> variants.first()
+        }
+        val sub = current.subtitles.firstOrNull()
+        val preloadedSub = sub?.url?.let { cachedSubtitleBytes(it) }
+        return CastMediaSource.OnlineStream(
+            filmId = filmId,
+            title = title,
+            filmSource = current,
+            preferredPlaylistUrl = chosenVariant?.url,
+            qualityLabel = chosenVariant?.shortLabel,
+            preloadedSubtitleBytes = preloadedSub,
+            subtitleUrl = sub?.url
+        )
+    }
+
+    /**
+     * 退出电视投屏时把电视进度同步回手机本地播放器。
+     */
+    fun syncPositionFromCast(seconds: Double, autoResume: Boolean = false) {
+        if (seconds.isFinite() && seconds > 0.5) {
+            resumeTime = seconds
+            if (_mode.value == PlaybackMode.Native && _timeline.value.canSeek) {
+                seek(seconds, exact = false)
+            }
+        }
+        if (autoResume) {
+            resume()
+        }
     }
 
     fun cachedSubtitleBytes(url: String): ByteArray? = activeMediaLoader?.cachedSubtitleBytes(url)

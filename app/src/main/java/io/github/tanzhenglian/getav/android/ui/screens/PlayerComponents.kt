@@ -32,6 +32,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Cast
+import androidx.compose.material.icons.filled.CastConnected
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.FastForward
 import androidx.compose.material.icons.filled.Forward10
@@ -93,6 +95,7 @@ import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
+import io.github.tanzhenglian.getav.android.cast.TvCastState
 import io.github.tanzhenglian.getav.android.model.Film
 import io.github.tanzhenglian.getav.android.model.PlayerPreferences
 import io.github.tanzhenglian.getav.android.ui.components.CoverImage
@@ -160,6 +163,13 @@ fun InlinePlayerStage(
     onToggleFullscreen: () -> Unit,
     onShowJump: () -> Unit,
     onConfirmSite: () -> Unit,
+    castState: TvCastState = TvCastState(),
+    onOpenCastPicker: (() -> Unit)? = null,
+    onCastTogglePlayPause: () -> Unit = {},
+    onCastSeek: (Double) -> Unit = {},
+    onCastSkip: (Int) -> Unit = {},
+    onCastAdjustVolume: (Int) -> Unit = {},
+    onStopCast: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val mode by session.mode.collectAsState()
@@ -190,10 +200,13 @@ fun InlinePlayerStage(
         VideoQualityRules.shortBadgeLabel(activeVideoHeight, selectedQuality)
     }
 
+    val isCastingThisFilm = castState.isCasting && castState.activeFilmId == film.libraryKey
     val canSeek = mode == PlaybackMode.Native && timeline.canSeek
     // 播放中途自动缓冲时不强制弹出控栏误显“暂停态”，仅在用户暂停、播完、首帧加载或手动点击时常显控栏
-    val showOverlay = controlsVisible || (!playing && !buffering) || mode != PlaybackMode.Native ||
-        scrubValue != null || optionsMenuOpen || speedMenuOpen || qualityMenuOpen
+    val showOverlay = !isCastingThisFilm && (
+        controlsVisible || (!playing && !buffering) || mode != PlaybackMode.Native ||
+            scrubValue != null || optionsMenuOpen || speedMenuOpen || qualityMenuOpen
+        )
 
     fun cancelAutoHide() {
         hideJob?.cancel()
@@ -282,7 +295,7 @@ fun InlinePlayerStage(
         }
 
         // 手势层：单击显隐控栏、双击左右 ±10 秒、长按 2.0× 倍速
-        if (mode == PlaybackMode.Native) {
+        if (mode == PlaybackMode.Native && !isCastingThisFilm) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -516,6 +529,27 @@ fun InlinePlayerStage(
                         )
                     } else {
                         Spacer(modifier = Modifier.weight(1f))
+                    }
+
+                    if (onOpenCastPicker != null && mode == PlaybackMode.Native) {
+                        IconButton(
+                            onClick = {
+                                cancelAutoHide()
+                                onOpenCastPicker()
+                            },
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clip(CircleShape)
+                                .background(Color.Black.copy(alpha = 0.36f))
+                        ) {
+                            Icon(
+                                imageVector = if (castState.isCasting) Icons.Default.CastConnected else Icons.Default.Cast,
+                                contentDescription = "投屏到电视",
+                                tint = if (castState.isCasting) Rose else Color.White,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
                     }
 
                     Box {
@@ -838,7 +872,7 @@ fun InlinePlayerStage(
         }
 
         // 收起控栏时的极细底部进度条
-        if (!showOverlay && mode == PlaybackMode.Native) {
+        if (!showOverlay && !isCastingThisFilm && mode == PlaybackMode.Native) {
             val span = max(0.01, timeline.end - timeline.start)
             val ratio = min(1.0, max(0.0, (timeline.elapsed - timeline.start) / span)).toFloat()
             Box(
@@ -855,6 +889,24 @@ fun InlinePlayerStage(
                         .background(Rose)
                 )
             }
+        }
+
+        // 正在投屏本片时显示播放器内嵌电视遥控面板
+        if (isCastingThisFilm) {
+            TvCastStageOverlay(
+                film = film,
+                castState = castState,
+                isFullscreen = isFullscreen,
+                onBack = onBack,
+                onToggleFullscreen = onToggleFullscreen,
+                onOpenDevicePicker = { onOpenCastPicker?.invoke() },
+                onTogglePlayPause = onCastTogglePlayPause,
+                onSeek = onCastSeek,
+                onSkip = onCastSkip,
+                onAdjustVolume = onCastAdjustVolume,
+                onStopCast = onStopCast,
+                modifier = Modifier.fillMaxSize()
+            )
         }
     }
 }
