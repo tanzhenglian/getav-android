@@ -38,7 +38,6 @@ import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.PauseCircle
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -102,6 +101,7 @@ import io.github.tanzhenglian.getav.android.ui.components.DomainDirectoryOverlay
 import io.github.tanzhenglian.getav.android.ui.components.EmptyStateView
 import io.github.tanzhenglian.getav.android.ui.components.FilmTile
 import io.github.tanzhenglian.getav.android.ui.components.TvDialogTextButton
+import io.github.tanzhenglian.getav.android.ui.components.TvSafeAlertDialog
 import io.github.tanzhenglian.getav.android.ui.components.rememberIsTvDevice
 import io.github.tanzhenglian.getav.android.ui.components.tvFocusHighlight
 import io.github.tanzhenglian.getav.android.ui.theme.Ink
@@ -606,7 +606,7 @@ fun MineScreen(
     }
 
     if (showRatePicker) {
-        AlertDialog(
+        TvSafeAlertDialog(
             onDismissRequest = { showRatePicker = false },
             title = { Text("默认倍速") },
             text = {
@@ -641,7 +641,7 @@ fun MineScreen(
     }
 
     if (showScriptPicker) {
-        AlertDialog(
+        TvSafeAlertDialog(
             onDismissRequest = { showScriptPicker = false },
             title = { Text("搜索用字") },
             text = {
@@ -676,7 +676,7 @@ fun MineScreen(
     }
 
     if (confirmClearHistory) {
-        AlertDialog(
+        TvSafeAlertDialog(
             onDismissRequest = { confirmClearHistory = false },
             title = { Text("清空本机观看记录？") },
             text = { Text("仅清空本机观看记录，不会影响收藏内容。") },
@@ -697,7 +697,7 @@ fun MineScreen(
     }
 
     if (confirmClearCache) {
-        AlertDialog(
+        TvSafeAlertDialog(
             onDismissRequest = { confirmClearCache = false },
             title = { Text("清理图片与首页缓存？") },
             text = { Text("仅清理封面图片与首页缓存，不会影响收藏、观看记录和已保存的离线影片。") },
@@ -723,7 +723,7 @@ fun MineScreen(
     }
 
     if (confirmClearVideoCache) {
-        AlertDialog(
+        TvSafeAlertDialog(
             onDismissRequest = { confirmClearVideoCache = false },
             title = { Text("清理本地视频缓存？") },
             text = { Text("将清空临时播放缓存的视频分片，下次在线播放需重新加载；不会影响收藏、观看记录和已保存的离线影片。") },
@@ -750,7 +750,7 @@ fun MineScreen(
     }
 
     historyDownloadNotice?.let { notice ->
-        AlertDialog(
+        TvSafeAlertDialog(
             onDismissRequest = { historyDownloadNotice = null },
             title = { Text("无法离线缓存") },
             text = { Text(notice) },
@@ -1338,7 +1338,7 @@ fun DomainSettingsScreen(onBack: () -> Unit) {
     }
 
     if (showingAdd) {
-        AlertDialog(
+        TvSafeAlertDialog(
             onDismissRequest = { showingAdd = false },
             title = { Text("添加自定义地址") },
             text = {

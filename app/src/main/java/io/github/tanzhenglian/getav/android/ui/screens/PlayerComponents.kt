@@ -49,7 +49,6 @@ import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material.icons.filled.Replay10
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Speed
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -108,6 +107,7 @@ import io.github.tanzhenglian.getav.android.model.PlayerPreferences
 import io.github.tanzhenglian.getav.android.ui.components.CoverImage
 import io.github.tanzhenglian.getav.android.ui.components.TvDialogTextButton
 import io.github.tanzhenglian.getav.android.ui.components.TvPlayerRemoteAction
+import io.github.tanzhenglian.getav.android.ui.components.TvSafeAlertDialog
 import io.github.tanzhenglian.getav.android.ui.components.TvRemoteKeyDecisions
 import io.github.tanzhenglian.getav.android.ui.components.WebViewContainer
 import io.github.tanzhenglian.getav.android.ui.components.rememberIsTvDevice
@@ -1373,7 +1373,7 @@ fun JumpToTimeDialog(
 
     if (typingMode) {
         val typedTarget = parseTypedSeconds(textInput)
-        AlertDialog(
+        TvSafeAlertDialog(
             onDismissRequest = { typingMode = false },
             title = { Text("输入时间") },
             text = {
@@ -1415,7 +1415,7 @@ fun JumpToTimeDialog(
     val minute = (selection / 60) % 60
     val second = selection % 60
 
-    AlertDialog(
+    TvSafeAlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("跳至时间") },
         text = {

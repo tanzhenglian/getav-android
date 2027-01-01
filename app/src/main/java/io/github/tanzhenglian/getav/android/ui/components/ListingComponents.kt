@@ -19,7 +19,6 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Tag
 import androidx.compose.material.icons.filled.WifiOff
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -301,7 +300,7 @@ fun ListingOptionsButton(
         val parsed = pageInput.trim().toIntOrNull()?.takeIf {
             it > 0 && it <= (controls.lastPage ?: Int.MAX_VALUE)
         }
-        AlertDialog(
+        TvSafeAlertDialog(
             onDismissRequest = { showingJump = false },
             title = { Text("跳至页码") },
             text = {

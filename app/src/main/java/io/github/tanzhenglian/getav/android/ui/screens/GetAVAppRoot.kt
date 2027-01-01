@@ -34,6 +34,7 @@ import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -48,6 +49,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
@@ -64,6 +67,8 @@ import io.github.tanzhenglian.getav.android.model.CatalogLink
 import io.github.tanzhenglian.getav.android.model.CatalogPage
 import io.github.tanzhenglian.getav.android.model.Film
 import io.github.tanzhenglian.getav.android.ui.components.FilmListingFilterState
+import io.github.tanzhenglian.getav.android.ui.components.LocalTvModalOverlayController
+import io.github.tanzhenglian.getav.android.ui.components.TvModalOverlayController
 import io.github.tanzhenglian.getav.android.ui.components.WebViewContainer
 import io.github.tanzhenglian.getav.android.ui.components.rememberIsTvDevice
 import io.github.tanzhenglian.getav.android.ui.components.tvFocusHighlight
@@ -113,6 +118,7 @@ fun GetAVAppRoot(
 ) {
     val context = LocalContext.current
     val isTv = rememberIsTvDevice()
+    val tvModalController = remember { TvModalOverlayController() }
     val lifecycleOwner = LocalLifecycleOwner.current
     val activeHost by Site.activeHostFlow.collectAsState()
     val searchScript by library.searchScript.collectAsState()
@@ -268,6 +274,9 @@ fun GetAVAppRoot(
         }
     }
 
+    CompositionLocalProvider(
+        LocalTvModalOverlayController provides if (isTv) tvModalController else null
+    ) {
     Box(modifier = Modifier.fillMaxSize().background(Ink)) {
         // 锚点首页 WebView 始终挂载于不透明背景之下；电视端缩至 1dp 避免整屏 1080p Chromium 图层常驻合成拖慢帧率
         if (!homeVerificationPresented) {
@@ -284,6 +293,14 @@ fun GetAVAppRoot(
 
         Scaffold(
             containerColor = Ink,
+            modifier = if (isTv && tvModalController.hasActiveModal) {
+                Modifier.focusProperties {
+                    canFocus = false
+                    onEnter = { cancelFocusChange() }
+                }
+            } else {
+                Modifier
+            },
         bottomBar = {
             if (showBottomBar && !isTv) {
                 NavigationBar(
@@ -497,5 +514,15 @@ fun GetAVAppRoot(
         }
         }
     }
-}
+
+        // 电视端主窗口顶层模态弹窗渲染层（规避小米电视澎湃 OS 4 独立 Dialog 窗口不交换帧缓冲区的问题）
+        if (isTv && tvModalController.hasActiveModal) {
+            tvModalController.activeEntries.forEach { (modalKey, modalContent) ->
+                key(modalKey) {
+                    modalContent()
+                }
+            }
+        }
+    }
+    }
 }

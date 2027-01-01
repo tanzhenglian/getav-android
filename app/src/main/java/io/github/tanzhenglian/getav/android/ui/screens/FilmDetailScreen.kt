@@ -44,7 +44,6 @@ import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PauseCircleOutline
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.AssistChipDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -102,6 +101,7 @@ import io.github.tanzhenglian.getav.android.ui.components.FilmAccessConfirmation
 import io.github.tanzhenglian.getav.android.ui.components.FilmTile
 import io.github.tanzhenglian.getav.android.ui.components.ShimmerBox
 import io.github.tanzhenglian.getav.android.ui.components.TvDialogTextButton
+import io.github.tanzhenglian.getav.android.ui.components.TvSafeAlertDialog
 import io.github.tanzhenglian.getav.android.ui.components.TvSafePullToRefreshBox
 import io.github.tanzhenglian.getav.android.ui.components.WebViewContainer
 import io.github.tanzhenglian.getav.android.ui.components.rememberIsTvDevice
@@ -736,7 +736,7 @@ fun FilmDetailScreen(
     }
 
     downloadNotice?.let { message ->
-        AlertDialog(
+        TvSafeAlertDialog(
             onDismissRequest = { downloadNotice = null },
             title = { Text("无法离线缓存") },
             text = { Text(message) },
@@ -747,7 +747,7 @@ fun FilmDetailScreen(
     }
 
     castNotice?.let { message ->
-        AlertDialog(
+        TvSafeAlertDialog(
             onDismissRequest = { castNotice = null },
             title = { Text("暂时无法投屏") },
             text = { Text(message) },

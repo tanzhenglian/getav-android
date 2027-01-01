@@ -5,38 +5,56 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.view.KeyEvent
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.ProvideTextStyle
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
@@ -48,8 +66,10 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import io.github.tanzhenglian.getav.android.ui.theme.InkCard
 import io.github.tanzhenglian.getav.android.ui.theme.Rose
 import io.github.tanzhenglian.getav.android.ui.theme.SubtleBorder
+import kotlinx.coroutines.delay
 import kotlin.math.abs
 
 /**
@@ -98,6 +118,37 @@ fun TvSafePullToRefreshBox(
 }
 
 /**
+ * 电视端主窗口内模态弹窗托管器：
+ * 小米电视澎湃 OS 4 的 MediaTek OpenGLRenderer 在独立 Dialog 窗口（无 WebView 时）会出现
+ * "Unable to match the desired swap behavior" 导致窗口首帧冻结不重绘；
+ * 将电视端确认弹窗与筛选弹窗直接托管在主 Activity 窗口最顶层渲染，彻底消除冻结并确保 60fps 焦点变色。
+ */
+class TvModalOverlayController {
+    private val entries = mutableStateListOf<Pair<Any, @Composable () -> Unit>>()
+
+    val hasActiveModal: Boolean
+        get() = entries.isNotEmpty()
+
+    val activeEntries: List<Pair<Any, @Composable () -> Unit>>
+        get() = entries
+
+    fun upsert(key: Any, content: @Composable () -> Unit) {
+        val idx = entries.indexOfFirst { it.first == key }
+        if (idx >= 0) {
+            entries[idx] = key to content
+        } else {
+            entries.add(key to content)
+        }
+    }
+
+    fun remove(key: Any) {
+        entries.removeAll { it.first == key }
+    }
+}
+
+val LocalTvModalOverlayController = staticCompositionLocalOf<TvModalOverlayController?> { null }
+
+/**
  * 电视端固定居中弹窗容器：替代会随方向键/滚轮下滑收起的 ModalBottomSheet，
  * 手机和平板端仍保留原生的底部抽屉体验。
  */
@@ -109,7 +160,46 @@ fun TvSafeModalSheet(
     contentColor: Color,
     content: @Composable ColumnScope.() -> Unit
 ) {
-    if (rememberIsTvDevice()) {
+    val isTv = rememberIsTvDevice()
+    val overlayController = LocalTvModalOverlayController.current
+    if (isTv && overlayController != null) {
+        val modalKey = remember { Any() }
+        val focusRequester = remember { FocusRequester() }
+        val overlayBody: @Composable () -> Unit = {
+            BackHandler(onBack = onDismissRequest)
+            LaunchedEffect(modalKey) {
+                delay(60L)
+                runCatching { focusRequester.requestFocus() }
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.68f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = containerColor,
+                    contentColor = contentColor,
+                    border = BorderStroke(1.dp, SubtleBorder),
+                    tonalElevation = 8.dp,
+                    modifier = Modifier
+                        .fillMaxWidth(0.76f)
+                        .widthIn(max = 680.dp)
+                        .heightIn(max = 560.dp)
+                        .padding(vertical = 12.dp)
+                        .focusRequester(focusRequester)
+                        .focusGroup()
+                ) {
+                    Column(content = content)
+                }
+            }
+        }
+        SideEffect { overlayController.upsert(modalKey, overlayBody) }
+        DisposableEffect(modalKey) {
+            onDispose { overlayController.remove(modalKey) }
+        }
+    } else if (isTv) {
         Dialog(
             onDismissRequest = onDismissRequest,
             properties = DialogProperties(
@@ -118,19 +208,26 @@ fun TvSafeModalSheet(
                 dismissOnClickOutside = true
             )
         ) {
-            Surface(
-                shape = RoundedCornerShape(18.dp),
-                color = containerColor,
-                contentColor = contentColor,
-                border = BorderStroke(1.dp, SubtleBorder),
-                tonalElevation = 8.dp,
+            Box(
                 modifier = Modifier
-                    .fillMaxWidth(0.76f)
-                    .widthIn(max = 680.dp)
-                    .heightIn(max = 560.dp)
-                    .padding(vertical = 12.dp)
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.62f)),
+                contentAlignment = Alignment.Center
             ) {
-                Column(content = content)
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = containerColor,
+                    contentColor = contentColor,
+                    border = BorderStroke(1.dp, SubtleBorder),
+                    tonalElevation = 8.dp,
+                    modifier = Modifier
+                        .fillMaxWidth(0.76f)
+                        .widthIn(max = 680.dp)
+                        .heightIn(max = 560.dp)
+                        .padding(vertical = 12.dp)
+                ) {
+                    Column(content = content)
+                }
             }
         }
     } else {
@@ -146,7 +243,95 @@ fun TvSafeModalSheet(
 }
 
 /**
- * 弹窗确认/取消按钮：手机端保持常规 TextButton，电视遥控器聚焦时整块变亮底色并加白框，
+ * 电视端安全确认弹窗：
+ * 托管在主 Activity 窗口最顶层渲染（规避小米电视澎湃 OS 4 独立 Dialog 窗口不交换帧缓冲区的问题），
+ * 手机和平板端仍保持原生 Material3 AlertDialog。
+ */
+@Composable
+fun TvSafeAlertDialog(
+    onDismissRequest: () -> Unit,
+    confirmButton: @Composable () -> Unit,
+    dismissButton: (@Composable () -> Unit)? = null,
+    title: (@Composable () -> Unit)? = null,
+    text: (@Composable () -> Unit)? = null
+) {
+    val isTv = rememberIsTvDevice()
+    val overlayController = LocalTvModalOverlayController.current
+    if (isTv && overlayController != null) {
+        val modalKey = remember { Any() }
+        val buttonsFocusRequester = remember { FocusRequester() }
+        val overlayBody: @Composable () -> Unit = {
+            BackHandler(onBack = onDismissRequest)
+            LaunchedEffect(modalKey) {
+                delay(60L)
+                runCatching { buttonsFocusRequester.requestFocus() }
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.68f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    color = InkCard,
+                    contentColor = Color.White,
+                    border = BorderStroke(1.dp, SubtleBorder),
+                    tonalElevation = 8.dp,
+                    modifier = Modifier
+                        .widthIn(min = 340.dp, max = 500.dp)
+                        .padding(horizontal = 24.dp)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(24.dp),
+                        verticalArrangement = Arrangement.spacedBy(16.dp)
+                    ) {
+                        if (title != null) {
+                            ProvideTextStyle(MaterialTheme.typography.headlineSmall) {
+                                CompositionLocalProvider(LocalContentColor provides Color.White) {
+                                    title()
+                                }
+                            }
+                        }
+                        if (text != null) {
+                            ProvideTextStyle(MaterialTheme.typography.bodyMedium) {
+                                CompositionLocalProvider(LocalContentColor provides Color.White.copy(alpha = 0.82f)) {
+                                    text()
+                                }
+                            }
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .focusRequester(buttonsFocusRequester)
+                                .focusGroup(),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.End),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            dismissButton?.invoke()
+                            confirmButton()
+                        }
+                    }
+                }
+            }
+        }
+        SideEffect { overlayController.upsert(modalKey, overlayBody) }
+        DisposableEffect(modalKey) {
+            onDispose { overlayController.remove(modalKey) }
+        }
+    } else {
+        AlertDialog(
+            onDismissRequest = onDismissRequest,
+            confirmButton = confirmButton,
+            dismissButton = dismissButton,
+            title = title,
+            text = text
+        )
+    }
+}
+
+/**
+ * 弹窗确认/取消按钮：手机端保持常规文本样式，电视遥控器聚焦时整块变亮底色并加白框，
  * 远距离一眼分辨当前选中的是“确认”还是“取消”。
  */
 @Composable
@@ -159,14 +344,15 @@ fun TvDialogTextButton(
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val interactionFocused by interactionSource.collectIsFocusedAsState()
-    var modifierFocused by remember { mutableStateOf(false) }
-    val focused = interactionFocused || modifierFocused
+    var eventFocused by remember { mutableStateOf(false) }
+    val focused = interactionFocused || eventFocused
 
     val activeBg = when {
         !focused -> Color.Transparent
-        isDestructive -> MaterialTheme.colorScheme.error
+        isDestructive -> Color(0xFFDC2626)
         else -> Rose
     }
+    val activeBorder = if (focused) Color.White else Color.Transparent
     val activeTextColor = when {
         !enabled -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
         focused && isDestructive -> Color.White
@@ -174,21 +360,23 @@ fun TvDialogTextButton(
         isDestructive -> MaterialTheme.colorScheme.error
         else -> Color.White
     }
-    TextButton(
-        onClick = onClick,
-        enabled = enabled,
-        interactionSource = interactionSource,
-        shape = CircleShape,
-        colors = ButtonDefaults.textButtonColors(
-            containerColor = activeBg,
-            contentColor = activeTextColor,
-            disabledContentColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
-        ),
-        border = if (focused) BorderStroke(2.dp, Color.White) else null,
-        modifier = modifier.onFocusChanged { state ->
-            val next = state.isFocused || state.hasFocus
-            if (modifierFocused != next) modifierFocused = next
-        }
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = modifier
+            .clip(CircleShape)
+            .background(activeBg, CircleShape)
+            .border(2.5.dp, activeBorder, CircleShape)
+            .onFocusChanged { state ->
+                val next = state.isFocused || state.hasFocus
+                if (eventFocused != next) eventFocused = next
+            }
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                enabled = enabled,
+                onClick = onClick
+            )
+            .padding(horizontal = 18.dp, vertical = 10.dp)
     ) {
         Text(
             text = text,
