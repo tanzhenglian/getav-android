@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -46,6 +47,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
@@ -267,11 +269,15 @@ fun GetAVAppRoot(
     }
 
     Box(modifier = Modifier.fillMaxSize().background(Ink)) {
-        // 锚点首页 WebView 始终挂载于不透明背景之下，切换 Tab 或进入二级页时不断链、不被 Chromium 节流
+        // 锚点首页 WebView 始终挂载于不透明背景之下；电视端缩至 1dp 避免整屏 1080p Chromium 图层常驻合成拖慢帧率
         if (!homeVerificationPresented) {
             WebViewContainer(
                 webView = homeCatalog.webView,
-                modifier = Modifier.fillMaxSize(),
+                modifier = if (isTv) {
+                    Modifier.size(1.dp).alpha(0.01f)
+                } else {
+                    Modifier.fillMaxSize()
+                },
                 hideFromAccessibility = true
             )
         }

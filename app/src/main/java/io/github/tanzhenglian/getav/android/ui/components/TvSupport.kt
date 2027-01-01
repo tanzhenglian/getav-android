@@ -5,8 +5,6 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.view.KeyEvent
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
@@ -24,7 +22,6 @@ import androidx.compose.ui.composed
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -78,7 +75,8 @@ fun TvSafePullToRefreshBox(
 /**
  * 遥控器 / 键盘焦点高亮修饰符：
  * - 触屏手机和平板日常点击不会驻留焦点，视觉零影响；
- * - 电视遥控器方向键移动到该元素时显示清晰的玫红高亮边框与轻缩放，3 米外清晰可见。
+ * - 电视端不使用常驻 graphicsLayer / 动画（避免 MediaTek RenderLite 创建大量 RenderNode 造成掉帧），
+ *   仅在获得焦点时绘制清晰高亮边框与底色，响应零延迟。
  */
 fun Modifier.tvFocusHighlight(
     shape: Shape = RoundedCornerShape(10.dp),
@@ -88,18 +86,11 @@ fun Modifier.tvFocusHighlight(
     scaleOnFocus: Float = 1.0f
 ): Modifier = composed {
     var focused by remember { mutableStateOf(false) }
-    val scale by animateFloatAsState(
-        targetValue = if (focused) scaleOnFocus else 1f,
-        animationSpec = tween(durationMillis = 110),
-        label = "tvFocusScale"
-    )
     this
-        .graphicsLayer {
-            scaleX = scale
-            scaleY = scale
-        }
         .onFocusChanged { state ->
-            focused = state.isFocused
+            if (focused != state.isFocused) {
+                focused = state.isFocused
+            }
         }
         .then(
             if (focused) {
