@@ -36,9 +36,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.drawOutline
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
@@ -198,32 +201,41 @@ fun TvDialogTextButton(
 /**
  * 遥控器 / 键盘焦点高亮修饰符：
  * - 触屏手机和平板日常点击不会驻留焦点，视觉零影响；
- * - 电视端不使用常驻 graphicsLayer / 动画（避免 MediaTek RenderLite 创建大量 RenderNode 造成掉帧），
- *   仅在获得焦点时绘制清晰高亮边框与底色，响应零延迟。
+ * - 同时监听 isFocused / hasFocus 并通过 drawWithContent 在子 Surface 之上绘制高亮边框，
+ *   确保 Material3 Button / AssistChip / TextButton / IconButton 与卡片均清晰可见且零 graphicsLayer 开销。
  */
 fun Modifier.tvFocusHighlight(
     shape: Shape = RoundedCornerShape(10.dp),
     borderWidth: Dp = 2.5.dp,
     borderColor: Color = Rose,
-    focusedContainerAlpha: Float = 0.12f,
+    focusedContainerAlpha: Float = 0.14f,
     scaleOnFocus: Float = 1.0f
 ): Modifier = composed {
     var focused by remember { mutableStateOf(false) }
     this
         .onFocusChanged { state ->
-            if (focused != state.isFocused) {
-                focused = state.isFocused
+            val next = state.isFocused || state.hasFocus
+            if (focused != next) {
+                focused = next
             }
         }
-        .then(
-            if (focused) {
-                Modifier
-                    .background(borderColor.copy(alpha = focusedContainerAlpha), shape)
-                    .border(borderWidth, borderColor, shape)
-            } else {
-                Modifier
+        .drawWithContent {
+            drawContent()
+            if (focused && borderWidth > 0.dp) {
+                val outline = shape.createOutline(size, layoutDirection, this)
+                if (focusedContainerAlpha > 0f) {
+                    drawOutline(
+                        outline = outline,
+                        color = borderColor.copy(alpha = focusedContainerAlpha)
+                    )
+                }
+                drawOutline(
+                    outline = outline,
+                    color = borderColor,
+                    style = Stroke(width = borderWidth.toPx())
+                )
             }
-        )
+        }
 }
 
 enum class TvPlayerRemoteAction {

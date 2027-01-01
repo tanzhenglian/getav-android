@@ -1481,7 +1481,9 @@ private fun ActorFilterSheet(
                     ),
                     shape = CircleShape,
                     contentPadding = PaddingValues(vertical = 12.dp),
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .tvFocusHighlight(shape = CircleShape, borderWidth = 2.5.dp, borderColor = Color.White)
                 ) {
                     Text(
                         text = "查看结果",

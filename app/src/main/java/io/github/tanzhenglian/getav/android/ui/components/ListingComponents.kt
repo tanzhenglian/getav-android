@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
@@ -243,7 +244,10 @@ fun ListingOptionsButton(
     var pageInput by remember { mutableStateOf("") }
 
     Box {
-        IconButton(onClick = { menuExpanded = true }) {
+        IconButton(
+            onClick = { menuExpanded = true },
+            modifier = Modifier.tvFocusHighlight(shape = CircleShape, borderWidth = 2.dp)
+        ) {
             Icon(Icons.Default.MoreVert, contentDescription = "列表选项")
         }
         DropdownMenu(
@@ -389,19 +393,24 @@ fun LoadErrorView(
             )
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 if (onVerifySite != null) {
-                    OutlinedButton(onClick = onRetry) {
+                    OutlinedButton(
+                        onClick = onRetry,
+                        modifier = Modifier.tvFocusHighlight(shape = CircleShape, borderWidth = 2.dp)
+                    ) {
                         Text("重新载入")
                     }
                     Button(
                         onClick = onVerifySite,
-                        colors = ButtonDefaults.buttonColors(containerColor = Rose, contentColor = Color(0xFF2A0014))
+                        colors = ButtonDefaults.buttonColors(containerColor = Rose, contentColor = Color(0xFF2A0014)),
+                        modifier = Modifier.tvFocusHighlight(shape = CircleShape, borderWidth = 2.5.dp, borderColor = Color.White)
                     ) {
                         Text("站点验证")
                     }
                 } else {
                     Button(
                         onClick = onRetry,
-                        colors = ButtonDefaults.buttonColors(containerColor = Rose, contentColor = Color(0xFF2A0014))
+                        colors = ButtonDefaults.buttonColors(containerColor = Rose, contentColor = Color(0xFF2A0014)),
+                        modifier = Modifier.tvFocusHighlight(shape = CircleShape, borderWidth = 2.5.dp, borderColor = Color.White)
                     ) {
                         Text("重新载入")
                     }
@@ -452,7 +461,8 @@ fun EmptyStateView(
                 Spacer(modifier = Modifier.height(4.dp))
                 Button(
                     onClick = onAction,
-                    colors = ButtonDefaults.buttonColors(containerColor = Rose, contentColor = Color(0xFF2A0014))
+                    colors = ButtonDefaults.buttonColors(containerColor = Rose, contentColor = Color(0xFF2A0014)),
+                    modifier = Modifier.tvFocusHighlight(shape = CircleShape, borderWidth = 2.5.dp, borderColor = Color.White)
                 ) {
                     Text(actionLabel)
                 }

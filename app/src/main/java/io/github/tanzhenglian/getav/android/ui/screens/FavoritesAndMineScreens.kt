@@ -483,7 +483,11 @@ fun MineScreen(
                             text = "清空",
                             style = MaterialTheme.typography.labelLarge,
                             color = Rose,
-                            modifier = Modifier.clickable { confirmClearHistory = true }
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .tvFocusHighlight(shape = RoundedCornerShape(6.dp), borderWidth = 2.dp)
+                                .clickable { confirmClearHistory = true }
+                                .padding(horizontal = 6.dp, vertical = 2.dp)
                         )
                     }
                 }
@@ -1130,6 +1134,7 @@ fun DomainSettingsScreen(onBack: () -> Unit) {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .tvFocusHighlight(shape = RoundedCornerShape(10.dp))
                                     .clickable {
                                         DomainAutoSelector.selectManual(domain.host)
                                         errorMessage = null
@@ -1218,6 +1223,7 @@ fun DomainSettingsScreen(onBack: () -> Unit) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .tvFocusHighlight(shape = RoundedCornerShape(10.dp))
                                 .clickable {
                                     DomainAutoSelector.selectManual(host)
                                     errorMessage = null

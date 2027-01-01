@@ -226,7 +226,10 @@ fun SearchScreen(
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                             modifier = Modifier.weight(1f)
                                         )
-                                        TextButton(onClick = { confirmClear = true }) {
+                                        TextButton(
+                                            onClick = { confirmClear = true },
+                                            modifier = Modifier.tvFocusHighlight(shape = RoundedCornerShape(8.dp), borderWidth = 2.dp)
+                                        ) {
                                             Text("清空", color = Rose)
                                         }
                                     }

@@ -546,12 +546,16 @@ fun InlinePlayerStage(
                         if (needsSiteConfirmation) {
                             Button(
                                 onClick = onConfirmSite,
-                                colors = ButtonDefaults.buttonColors(containerColor = Rose, contentColor = Color(0xFF2A0014))
+                                colors = ButtonDefaults.buttonColors(containerColor = Rose, contentColor = Color(0xFF2A0014)),
+                                modifier = Modifier.tvFocusHighlight(shape = CircleShape, borderWidth = 2.5.dp, borderColor = Color.White)
                             ) {
                                 Text("前往站点确认")
                             }
                         }
-                        OutlinedButton(onClick = { session.reloadFilm() }) {
+                        OutlinedButton(
+                            onClick = { session.reloadFilm() },
+                            modifier = Modifier.tvFocusHighlight(shape = CircleShape, borderWidth = 2.dp)
+                        ) {
                             Text("重新载入", color = Color.White)
                         }
                     }
