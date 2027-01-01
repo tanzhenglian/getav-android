@@ -4,6 +4,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.webkit.WebView
 import android.widget.FrameLayout
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -38,11 +39,14 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -62,6 +66,7 @@ import io.github.tanzhenglian.getav.android.web.CatalogSession
 import io.github.tanzhenglian.getav.android.web.ContentRuleProfile
 import io.github.tanzhenglian.getav.android.web.WebSession
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
 import kotlin.math.max
 import kotlin.math.roundToInt
@@ -155,6 +160,40 @@ fun CenteredVerificationOverlay(
 ) {
     val gateRect by catalog.gateRect.collectAsState()
     val compactCrop = gateRect?.takeIf { it.width >= 160.0 && it.height >= 40.0 && it.height <= 140.0 }
+    val isTv = rememberIsTvDevice()
+    val coroutineScope = rememberCoroutineScope()
+    val ageConfirmFocusRequester = remember { FocusRequester() }
+    val refreshFocusRequester = remember { FocusRequester() }
+    var ageButtonLabel by remember { mutableStateOf<String?>(null) }
+
+    BackHandler(onBack = onDismiss)
+
+    // 仅检测常规“年龄确认”按钮（严格排除人机安全验证/Cloudflare 挑战），以便电视遥控器用原生确认键点选
+    LaunchedEffect(catalog, compactCrop) {
+        if (compactCrop != null) {
+            ageButtonLabel = null
+            return@LaunchedEffect
+        }
+        while (true) {
+            val detected = catalog.evaluateJsString(AGE_GATE_DETECT_SCRIPT)
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() }
+            if (detected != ageButtonLabel) {
+                ageButtonLabel = detected
+            }
+            delay(500L)
+        }
+    }
+
+    LaunchedEffect(isTv, ageButtonLabel, compactCrop) {
+        if (!isTv || compactCrop != null) return@LaunchedEffect
+        delay(80L)
+        if (ageButtonLabel != null) {
+            runCatching { ageConfirmFocusRequester.requestFocus() }
+        } else {
+            runCatching { refreshFocusRequester.requestFocus() }
+        }
+    }
 
     BoxWithConstraints(
         modifier = Modifier
@@ -218,10 +257,18 @@ fun CenteredVerificationOverlay(
                         color = Color.White,
                         modifier = Modifier.weight(1f)
                     )
-                    TextButton(onClick = { catalog.open(ignoreCache = true) }) {
+                    TextButton(
+                        onClick = { catalog.open(ignoreCache = true) },
+                        modifier = Modifier
+                            .focusRequester(refreshFocusRequester)
+                            .tvFocusHighlight(shape = RoundedCornerShape(8.dp), borderWidth = 2.dp)
+                    ) {
                         Text("刷新", color = Rose)
                     }
-                    TextButton(onClick = onDismiss) {
+                    TextButton(
+                        onClick = onDismiss,
+                        modifier = Modifier.tvFocusHighlight(shape = RoundedCornerShape(8.dp), borderWidth = 2.dp)
+                    ) {
                         Text("关闭", color = Color.White.copy(alpha = 0.78f))
                     }
                 }
@@ -232,10 +279,104 @@ fun CenteredVerificationOverlay(
                         .fillMaxWidth()
                         .weight(1f)
                 )
+                val confirmLabel = ageButtonLabel
+                if (confirmLabel != null) {
+                    HorizontalDivider(color = SubtleBorder)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(InkCard)
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Button(
+                            onClick = {
+                                coroutineScope.launch {
+                                    catalog.evaluateJsString(AGE_GATE_CLICK_SCRIPT)
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Rose,
+                                contentColor = Color(0xFF2A0014)
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .focusRequester(ageConfirmFocusRequester)
+                                .tvFocusHighlight(shape = RoundedCornerShape(10.dp), borderWidth = 2.5.dp)
+                        ) {
+                            Text(confirmLabel, fontWeight = FontWeight.SemiBold)
+                        }
+                        TextButton(
+                            onClick = onDismiss,
+                            modifier = Modifier.tvFocusHighlight(shape = RoundedCornerShape(10.dp), borderWidth = 2.dp)
+                        ) {
+                            Text("离开", color = Color.White.copy(alpha = 0.8f))
+                        }
+                    }
+                }
             }
         }
     }
 }
+
+private const val AGE_GATE_GUARD_JS = """
+  var compact = function(v) { return String(v || '').replace(/\s+/g, ' ').trim(); };
+  if (document.querySelector('#challenge-stage, #challenge-running, #challenge-form, #turnstile-wrapper, iframe[src*="challenges.cloudflare.com"]')) {
+    return '';
+  }
+  var bodyText = compact(document.body ? document.body.innerText : '');
+  if (/verify you are human|performing security verification|正在进行安全验证|正在進行安全驗證|验证您是真人|驗證您是真人/i.test(bodyText)) {
+    return '';
+  }
+  var visible = function(el) {
+    if (!el) return false;
+    var r = el.getBoundingClientRect();
+    if (r.width <= 0 || r.height <= 0) return false;
+    var s = getComputedStyle(el);
+    return s.display !== 'none' && s.visibility !== 'hidden' && parseFloat(s.opacity || '1') > 0;
+  };
+  var findAgeConfirmBtn = function() {
+    var nodes = document.querySelectorAll('button, a, [role="button"]');
+    for (var i = 0; i < nodes.length; i++) {
+      var el = nodes[i];
+      if (!visible(el)) continue;
+      var t = compact(el.innerText || el.textContent || '');
+      if (!t || t.length > 36) continue;
+      if (/离开|離開|退出|未满|未滿|leave|exit|cancel/i.test(t)) continue;
+      if (/(?:我已)?(?:年满|年滿|满|滿)\s*(?:18|21)|(?:18|21)\s*(?:岁|歲|\+)/i.test(t)) {
+        return el;
+      }
+    }
+    return null;
+  };
+"""
+
+private const val AGE_GATE_DETECT_SCRIPT = """
+(function() {
+  try {
+    $AGE_GATE_GUARD_JS
+    var btn = findAgeConfirmBtn();
+    return btn ? compact(btn.innerText || btn.textContent || '我已满 18 岁 - 进入') : '';
+  } catch (e) {
+    return '';
+  }
+})();
+"""
+
+private const val AGE_GATE_CLICK_SCRIPT = """
+(function() {
+  try {
+    $AGE_GATE_GUARD_JS
+    var btn = findAgeConfirmBtn();
+    if (!btn) return '0';
+    btn.click();
+    return '1';
+  } catch (e) {
+    return '0';
+  }
+})();
+"""
 
 @Composable
 fun DomainDirectoryOverlay(
