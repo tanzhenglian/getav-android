@@ -248,7 +248,7 @@ fun InlinePlayerStage(
             skipFeedbackDelta = delta
             skipFeedbackJob?.cancel()
             skipFeedbackJob = coroutineScope.launch {
-                delay(750L)
+                delay(if (isTv) 1150L else 750L)
                 skipFeedbackDelta = null
             }
         }
@@ -427,34 +427,48 @@ fun InlinePlayerStage(
             )
         }
 
-        // 双击快进/后退反馈胶囊
+        // 快进/后退反馈胶囊（电视全屏态居中上方显示步长 + 实时目标时间，方便 2-4 小时大片精准松手）
         AnimatedVisibility(
             visible = skipFeedbackDelta != null,
             enter = fadeIn(),
             exit = fadeOut(),
-            modifier = Modifier
-                .align(if ((skipFeedbackDelta ?: 0) < 0) Alignment.CenterStart else Alignment.CenterEnd)
-                .padding(horizontal = 24.dp)
+            modifier = if (isTvMinimalFullscreen) {
+                Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 28.dp)
+            } else {
+                Modifier
+                    .align(if ((skipFeedbackDelta ?: 0) < 0) Alignment.CenterStart else Alignment.CenterEnd)
+                    .padding(horizontal = 24.dp)
+            }
         ) {
             val delta = skipFeedbackDelta ?: 0
+            val label = TvRemoteKeyDecisions.formatSkipFeedbackLabel(delta)
+            val totalSec = if (timeline.duration > 0.0) timeline.duration else timeline.end
+            val text = if (isTvMinimalFullscreen && totalSec > 0.0) {
+                "$label · ${PlayerPreferences.clock(timeline.elapsed)} / ${PlayerPreferences.clock(totalSec)}"
+            } else {
+                label
+            }
             Row(
                 modifier = Modifier
                     .clip(CircleShape)
-                    .background(Color.Black.copy(alpha = 0.7f))
-                    .padding(horizontal = 12.dp, vertical = 7.dp),
+                    .background(Color.Black.copy(alpha = 0.78f))
+                    .padding(horizontal = if (isTvMinimalFullscreen) 16.dp else 12.dp, vertical = if (isTvMinimalFullscreen) 9.dp else 7.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Icon(
                     imageVector = if (delta < 0) Icons.Default.Replay10 else Icons.Default.Forward10,
                     contentDescription = null,
-                    tint = Color.White,
-                    modifier = Modifier.size(16.dp)
+                    tint = Rose,
+                    modifier = Modifier.size(if (isTvMinimalFullscreen) 18.dp else 16.dp)
                 )
                 Text(
-                    text = if (delta < 0) "后退 ${-delta} 秒" else "快进 $delta 秒",
+                    text = text,
                     color = Color.White,
-                    fontSize = 12.sp,
+                    fontSize = if (isTvMinimalFullscreen) 15.sp else 12.sp,
+                    fontFamily = if (isTvMinimalFullscreen) FontFamily.Monospace else FontFamily.Default,
                     fontWeight = FontWeight.SemiBold
                 )
             }
@@ -665,12 +679,20 @@ fun InlinePlayerStage(
                         ) {
                             Text(
                                 text = "${PlayerPreferences.clock(shown)} / ${PlayerPreferences.clock(if (timeline.duration > 0) timeline.duration else timeline.end)}",
-                                color = Color.White.copy(alpha = 0.90f),
+                                color = Color.White.copy(alpha = 0.94f),
                                 fontSize = 14.sp,
-                                fontFamily = FontFamily.Monospace
+                                fontFamily = FontFamily.Monospace,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .tvFocusHighlight(shape = RoundedCornerShape(8.dp), borderWidth = 2.dp)
+                                    .clickable(enabled = canSeek) {
+                                        cancelAutoHide()
+                                        onShowJump()
+                                    }
+                                    .padding(horizontal = 8.dp, vertical = 6.dp)
                             )
                             Text(
-                                text = "· 左右键快进(长按加速) · 返回退出全屏",
+                                text = "· 左右键长按加速快进 · 点时间可跳转",
                                 color = Color.White.copy(alpha = 0.58f),
                                 fontSize = 12.sp
                             )

@@ -107,10 +107,19 @@ class TvRemoteSupportTest {
     }
 
     @Test
-    fun longHoldAcceleratesSkipStepFrom10sTo30s() {
+    fun longHoldAcceleratesSkipStepAcrossFourTiers() {
         assertEquals(10, TvRemoteKeyDecisions.computeSkipStepSeconds(0))
         assertEquals(10, TvRemoteKeyDecisions.computeSkipStepSeconds(3))
         assertEquals(30, TvRemoteKeyDecisions.computeSkipStepSeconds(4))
-        assertEquals(30, TvRemoteKeyDecisions.computeSkipStepSeconds(12))
+        assertEquals(30, TvRemoteKeyDecisions.computeSkipStepSeconds(9))
+        assertEquals(120, TvRemoteKeyDecisions.computeSkipStepSeconds(10))
+        assertEquals(120, TvRemoteKeyDecisions.computeSkipStepSeconds(17))
+        assertEquals(300, TvRemoteKeyDecisions.computeSkipStepSeconds(18))
+        assertEquals(300, TvRemoteKeyDecisions.computeSkipStepSeconds(30))
+
+        assertEquals("快进 10 秒", TvRemoteKeyDecisions.formatSkipFeedbackLabel(10))
+        assertEquals("后退 30 秒", TvRemoteKeyDecisions.formatSkipFeedbackLabel(-30))
+        assertEquals("快进 2 分钟", TvRemoteKeyDecisions.formatSkipFeedbackLabel(120))
+        assertEquals("后退 5 分钟", TvRemoteKeyDecisions.formatSkipFeedbackLabel(-300))
     }
 }

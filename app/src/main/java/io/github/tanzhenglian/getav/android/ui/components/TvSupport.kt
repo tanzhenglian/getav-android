@@ -39,6 +39,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import io.github.tanzhenglian.getav.android.ui.theme.Rose
 import io.github.tanzhenglian.getav.android.ui.theme.SubtleBorder
+import kotlin.math.abs
 
 /**
  * 判断当前设备是否为 Android TV / 电视盒子（如小米电视 S Pro 65 寸）。
@@ -180,8 +181,29 @@ enum class TvPlayerRemoteAction {
  * - 控栏展开时：保留方向键给系统焦点系统切换画质/倍速/全屏等按钮，专用媒体键始终生效。
  */
 object TvRemoteKeyDecisions {
-    fun computeSkipStepSeconds(repeatCount: Int): Int =
-        if (repeatCount >= 4) 30 else 10
+    /**
+     * 四段式遥控器长按快进/快退步长：
+     * - 点按（repeat 0..3）：10 秒
+     * - 短按住（repeat 4..9）：30 秒
+     * - 持续按住（repeat 10..17）：2 分钟（120 秒）
+     * - 长时间按住（repeat >= 18）：5 分钟（300 秒）
+     */
+    fun computeSkipStepSeconds(repeatCount: Int): Int = when {
+        repeatCount >= 18 -> 300
+        repeatCount >= 10 -> 120
+        repeatCount >= 4 -> 30
+        else -> 10
+    }
+
+    fun formatSkipFeedbackLabel(deltaSeconds: Int): String {
+        val dir = if (deltaSeconds < 0) "后退" else "快进"
+        val absSec = abs(deltaSeconds)
+        return if (absSec >= 60 && absSec % 60 == 0) {
+            "$dir ${absSec / 60} 分钟"
+        } else {
+            "$dir $absSec 秒"
+        }
+    }
 
     fun resolvePlayerAction(
         keyCode: Int,
