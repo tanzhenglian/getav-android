@@ -10,6 +10,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -77,8 +78,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
@@ -99,7 +105,11 @@ import io.github.tanzhenglian.getav.android.cast.TvCastState
 import io.github.tanzhenglian.getav.android.model.Film
 import io.github.tanzhenglian.getav.android.model.PlayerPreferences
 import io.github.tanzhenglian.getav.android.ui.components.CoverImage
+import io.github.tanzhenglian.getav.android.ui.components.TvPlayerRemoteAction
+import io.github.tanzhenglian.getav.android.ui.components.TvRemoteKeyDecisions
 import io.github.tanzhenglian.getav.android.ui.components.WebViewContainer
+import io.github.tanzhenglian.getav.android.ui.components.rememberIsTvDevice
+import io.github.tanzhenglian.getav.android.ui.components.tvFocusHighlight
 import io.github.tanzhenglian.getav.android.ui.theme.InkCard
 import io.github.tanzhenglian.getav.android.ui.theme.Rose
 import io.github.tanzhenglian.getav.android.web.MediaPlaybackSession
@@ -186,6 +196,8 @@ fun InlinePlayerStage(
     val hasWebView by session.hasWebViewFlow.collectAsState()
 
     val coroutineScope = rememberCoroutineScope()
+    val isTv = rememberIsTvDevice()
+    val playerFocusRequester = remember { FocusRequester() }
     var controlsVisible by remember { mutableStateOf(true) }
     var hideJob by remember { mutableStateOf<Job?>(null) }
     var scrubValue by remember { mutableStateOf<Double?>(null) }
@@ -247,6 +259,12 @@ fun InlinePlayerStage(
         }
     }
 
+    LaunchedEffect(isTv, isFullscreen, showOverlay, mode) {
+        if (isTv && mode == PlaybackMode.Native && (isFullscreen || !showOverlay)) {
+            runCatching { playerFocusRequester.requestFocus() }
+        }
+    }
+
     DisposableEffect(Unit) {
         onDispose {
             cancelAutoHide()
@@ -258,6 +276,65 @@ fun InlinePlayerStage(
     Box(
         modifier = modifier
             .background(Color.Black)
+            .focusRequester(playerFocusRequester)
+            .onPreviewKeyEvent { keyEvent ->
+                if (keyEvent.type != KeyEventType.KeyDown || isCastingThisFilm) {
+                    return@onPreviewKeyEvent false
+                }
+                if (optionsMenuOpen || speedMenuOpen || qualityMenuOpen) {
+                    return@onPreviewKeyEvent false
+                }
+                val action = TvRemoteKeyDecisions.resolvePlayerAction(
+                    keyCode = keyEvent.nativeKeyEvent.keyCode,
+                    overlayVisible = showOverlay,
+                    isNativeMode = mode == PlaybackMode.Native
+                )
+                if (showOverlay && action == TvPlayerRemoteAction.NONE) {
+                    scheduleAutoHide()
+                    return@onPreviewKeyEvent false
+                }
+                when (action) {
+                    TvPlayerRemoteAction.TOGGLE_PLAY_PAUSE -> {
+                        session.togglePlayback()
+                        if (session.playing.value || session.buffering.value) {
+                            scheduleAutoHide()
+                        } else {
+                            controlsVisible = true
+                        }
+                        true
+                    }
+                    TvPlayerRemoteAction.PLAY -> {
+                        session.resume()
+                        scheduleAutoHide()
+                        true
+                    }
+                    TvPlayerRemoteAction.PAUSE -> {
+                        session.pause()
+                        controlsVisible = true
+                        true
+                    }
+                    TvPlayerRemoteAction.SKIP_BACKWARD -> {
+                        triggerSkip(-10, showFeedback = true)
+                        true
+                    }
+                    TvPlayerRemoteAction.SKIP_FORWARD -> {
+                        triggerSkip(10, showFeedback = true)
+                        true
+                    }
+                    TvPlayerRemoteAction.SHOW_CONTROLS -> {
+                        controlsVisible = true
+                        scheduleAutoHide()
+                        true
+                    }
+                    TvPlayerRemoteAction.NONE -> false
+                }
+            }
+            .tvFocusHighlight(
+                shape = RoundedCornerShape(4.dp),
+                borderWidth = if (isFullscreen) 0.dp else 2.5.dp,
+                focusedContainerAlpha = 0f
+            )
+            .focusable()
     ) {
         if (mode == PlaybackMode.Loading && hasWebView) {
             WebViewContainer(
@@ -509,6 +586,7 @@ fun InlinePlayerStage(
                         modifier = Modifier
                             .size(36.dp)
                             .clip(CircleShape)
+                            .tvFocusHighlight(shape = CircleShape, borderWidth = 2.dp)
                             .background(Color.Black.copy(alpha = 0.36f))
                     ) {
                         Icon(
@@ -558,6 +636,7 @@ fun InlinePlayerStage(
                             modifier = Modifier
                                 .size(36.dp)
                                 .clip(CircleShape)
+                                .tvFocusHighlight(shape = CircleShape, borderWidth = 2.dp)
                                 .background(Color.Black.copy(alpha = 0.36f))
                         ) {
                             Icon(
@@ -621,6 +700,7 @@ fun InlinePlayerStage(
                             modifier = Modifier
                                 .size(46.dp)
                                 .clip(CircleShape)
+                                .tvFocusHighlight(shape = CircleShape, borderWidth = 2.dp)
                                 .background(Color.Black.copy(alpha = 0.36f))
                         ) {
                             Icon(
@@ -644,6 +724,7 @@ fun InlinePlayerStage(
                                 modifier = Modifier
                                     .size(58.dp)
                                     .clip(CircleShape)
+                                    .tvFocusHighlight(shape = CircleShape, borderWidth = 2.5.dp)
                                     .background(Color.Black.copy(alpha = 0.48f))
                             ) {
                                 when {
@@ -695,6 +776,7 @@ fun InlinePlayerStage(
                             modifier = Modifier
                                 .size(46.dp)
                                 .clip(CircleShape)
+                                .tvFocusHighlight(shape = CircleShape, borderWidth = 2.dp)
                                 .background(Color.Black.copy(alpha = 0.36f))
                         ) {
                             Icon(
@@ -750,6 +832,7 @@ fun InlinePlayerStage(
                             Row(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(6.dp))
+                                    .tvFocusHighlight(shape = RoundedCornerShape(6.dp), borderWidth = 2.dp)
                                     .clickable(enabled = canSeek, onClick = onShowJump)
                                     .padding(horizontal = 4.dp, vertical = 4.dp),
                                 verticalAlignment = Alignment.CenterVertically
@@ -783,6 +866,7 @@ fun InlinePlayerStage(
                                     fontWeight = FontWeight.Medium,
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(6.dp))
+                                        .tvFocusHighlight(shape = RoundedCornerShape(6.dp), borderWidth = 2.dp)
                                         .clickable(enabled = !isOffline) {
                                             cancelAutoHide()
                                             qualityMenuOpen = true
@@ -851,12 +935,16 @@ fun InlinePlayerStage(
                                 fontWeight = FontWeight.Medium,
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(6.dp))
+                                    .tvFocusHighlight(shape = RoundedCornerShape(6.dp), borderWidth = 2.dp)
                                     .clickable { speedMenuOpen = true }
                                     .padding(horizontal = 8.dp, vertical = 4.dp)
                             )
                             IconButton(
                                 onClick = onToggleFullscreen,
-                                modifier = Modifier.size(34.dp)
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(CircleShape)
+                                    .tvFocusHighlight(shape = CircleShape, borderWidth = 2.dp)
                             ) {
                                 Icon(
                                     imageVector = if (isFullscreen) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,
@@ -914,22 +1002,29 @@ fun InlinePlayerStage(
 @Composable
 fun FullscreenOrientationEffect(isFullscreen: Boolean) {
     val context = LocalContext.current
-    DisposableEffect(isFullscreen) {
+    val isTv = rememberIsTvDevice()
+    DisposableEffect(isFullscreen, isTv) {
         val activity = context as? Activity
         if (activity != null) {
             val controller = WindowCompat.getInsetsController(activity.window, activity.window.decorView)
             if (isFullscreen) {
-                activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                if (!isTv) {
+                    activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                }
                 controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
                 controller.hide(WindowInsetsCompat.Type.systemBars())
             } else {
-                activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                if (!isTv) {
+                    activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                }
                 controller.show(WindowInsetsCompat.Type.systemBars())
             }
         }
         onDispose {
             if (isFullscreen && activity != null) {
-                activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                if (!isTv) {
+                    activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                }
                 WindowCompat.getInsetsController(activity.window, activity.window.decorView)
                     .show(WindowInsetsCompat.Type.systemBars())
             }

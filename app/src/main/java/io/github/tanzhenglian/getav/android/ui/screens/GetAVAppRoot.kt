@@ -2,9 +2,14 @@ package io.github.tanzhenglian.getav.android.ui.screens
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
@@ -22,6 +27,9 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -36,10 +44,12 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -53,6 +63,8 @@ import io.github.tanzhenglian.getav.android.model.CatalogPage
 import io.github.tanzhenglian.getav.android.model.Film
 import io.github.tanzhenglian.getav.android.ui.components.FilmListingFilterState
 import io.github.tanzhenglian.getav.android.ui.components.WebViewContainer
+import io.github.tanzhenglian.getav.android.ui.components.rememberIsTvDevice
+import io.github.tanzhenglian.getav.android.ui.components.tvFocusHighlight
 import io.github.tanzhenglian.getav.android.ui.theme.Ink
 import io.github.tanzhenglian.getav.android.ui.theme.InkSurface
 import io.github.tanzhenglian.getav.android.ui.theme.Rose
@@ -98,6 +110,7 @@ fun GetAVAppRoot(
     library: FilmLibrary
 ) {
     val context = LocalContext.current
+    val isTv = rememberIsTvDevice()
     val lifecycleOwner = LocalLifecycleOwner.current
     val activeHost by Site.activeHostFlow.collectAsState()
     val searchScript by library.searchScript.collectAsState()
@@ -266,7 +279,7 @@ fun GetAVAppRoot(
         Scaffold(
             containerColor = Ink,
         bottomBar = {
-            if (showBottomBar) {
+            if (showBottomBar && !isTv) {
                 NavigationBar(
                     containerColor = InkSurface,
                     contentColor = Color.White
@@ -307,12 +320,69 @@ fun GetAVAppRoot(
             }
         }
     ) { innerPadding ->
-        Box(
+        Row(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(bottom = innerPadding.calculateBottomPadding())
         ) {
-            when (val route = topRoute) {
+            if (isTv && showBottomBar) {
+                NavigationRail(
+                    containerColor = InkSurface,
+                    contentColor = Color.White,
+                    modifier = Modifier.fillMaxHeight()
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxHeight()
+                            .padding(vertical = 16.dp, horizontal = 4.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterVertically),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        AppTab.entries.forEach { tab ->
+                            val selected = currentTab == tab
+                            NavigationRailItem(
+                                selected = selected,
+                                onClick = {
+                                    activePreviewId = null
+                                    if (currentTab == tab) {
+                                        if (currentStack.isNotEmpty()) {
+                                            popToRoot(tab)
+                                        } else if (tab == AppTab.HOME) {
+                                            homeReselectNonce++
+                                        }
+                                    } else {
+                                        currentTab = tab
+                                    }
+                                },
+                                icon = {
+                                    Icon(
+                                        imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
+                                        contentDescription = tab.title
+                                    )
+                                },
+                                label = { Text(tab.title) },
+                                colors = NavigationRailItemDefaults.colors(
+                                    selectedIconColor = Rose,
+                                    selectedTextColor = Rose,
+                                    indicatorColor = Rose.copy(alpha = 0.20f),
+                                    unselectedIconColor = Color.White.copy(alpha = 0.72f),
+                                    unselectedTextColor = Color.White.copy(alpha = 0.72f)
+                                ),
+                                modifier = Modifier.tvFocusHighlight(
+                                    shape = RoundedCornerShape(12.dp),
+                                    borderWidth = 2.dp
+                                )
+                            )
+                        }
+                    }
+                }
+            }
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+            ) {
+                when (val route = topRoute) {
                 is AppRoute.Detail -> {
                     key(route.film.id) {
                         FilmDetailScreen(
@@ -418,6 +488,7 @@ fun GetAVAppRoot(
                     }
                 }
             }
+        }
         }
     }
 }

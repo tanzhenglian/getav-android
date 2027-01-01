@@ -91,6 +91,7 @@ import io.github.tanzhenglian.getav.android.ui.components.FilmListingFilterState
 import io.github.tanzhenglian.getav.android.ui.components.FilmTile
 import io.github.tanzhenglian.getav.android.ui.components.ListingFilterContext
 import io.github.tanzhenglian.getav.android.ui.components.ListingOptionsButton
+import io.github.tanzhenglian.getav.android.ui.components.tvFocusHighlight
 import io.github.tanzhenglian.getav.android.ui.theme.Ink
 import io.github.tanzhenglian.getav.android.ui.theme.InkCard
 import io.github.tanzhenglian.getav.android.ui.theme.Rose
@@ -225,6 +226,7 @@ fun DiscoverScreen(
                                         Row(
                                             modifier = Modifier
                                                 .fillMaxWidth()
+                                                .tvFocusHighlight(shape = RoundedCornerShape(10.dp))
                                                 .clickable {
                                                     expandedGroup = if (isExpanded) null else group.id
                                                 }
@@ -259,6 +261,7 @@ fun DiscoverScreen(
                                                     Row(
                                                         modifier = Modifier
                                                             .fillMaxWidth()
+                                                            .tvFocusHighlight(shape = RoundedCornerShape(10.dp))
                                                             .clickable { openSmartLink(child) }
                                                             .padding(start = 48.dp, end = 14.dp, top = 12.dp, bottom = 12.dp),
                                                         verticalAlignment = Alignment.CenterVertically
@@ -397,6 +400,7 @@ private fun DiscoverRowItem(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .tvFocusHighlight(shape = RoundedCornerShape(10.dp))
             .clickable(onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 13.dp),
         verticalAlignment = Alignment.CenterVertically

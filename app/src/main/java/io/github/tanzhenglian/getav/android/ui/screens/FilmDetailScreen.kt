@@ -40,6 +40,7 @@ import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
+import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PauseCircleOutline
 import androidx.compose.material.icons.filled.PlayArrow
@@ -100,6 +101,8 @@ import io.github.tanzhenglian.getav.android.ui.components.FilmAccessConfirmation
 import io.github.tanzhenglian.getav.android.ui.components.FilmTile
 import io.github.tanzhenglian.getav.android.ui.components.ShimmerBox
 import io.github.tanzhenglian.getav.android.ui.components.WebViewContainer
+import io.github.tanzhenglian.getav.android.ui.components.rememberIsTvDevice
+import io.github.tanzhenglian.getav.android.ui.components.tvFocusHighlight
 import io.github.tanzhenglian.getav.android.ui.theme.Ink
 import io.github.tanzhenglian.getav.android.ui.theme.InkCard
 import io.github.tanzhenglian.getav.android.ui.theme.Rose
@@ -129,6 +132,7 @@ fun FilmDetailScreen(
     onFullscreenChange: (Boolean) -> Unit = {}
 ) {
     val context = LocalContext.current
+    val isTv = rememberIsTvDevice()
     val lifecycleOwner = LocalLifecycleOwner.current
     val coroutineScope = rememberCoroutineScope()
 
@@ -459,7 +463,7 @@ fun FilmDetailScreen(
                 onShowJump = { showJumpDialog = true },
                 onConfirmSite = { confirmingSite = true },
                 castState = castState,
-                onOpenCastPicker = ::openCastPicker,
+                onOpenCastPicker = if (isTv) null else ::openCastPicker,
                 onCastTogglePlayPause = { castManager.togglePlayPause() },
                 onCastSeek = { castManager.seekTo(it) },
                 onCastSkip = { castManager.skipBy(it) },
@@ -488,7 +492,7 @@ fun FilmDetailScreen(
                             onShowJump = { showJumpDialog = true },
                             onConfirmSite = { confirmingSite = true },
                             castState = castState,
-                            onOpenCastPicker = ::openCastPicker,
+                            onOpenCastPicker = if (isTv) null else ::openCastPicker,
                             onCastTogglePlayPause = { castManager.togglePlayPause() },
                             onCastSeek = { castManager.seekTo(it) },
                             onCastSkip = { castManager.skipBy(it) },
@@ -505,6 +509,8 @@ fun FilmDetailScreen(
                             relatedFilms = relatedFilms,
                             finishedReadingRelated = finishedReadingRelated,
                             isFavorite = isFavorite,
+                            isTv = isTv,
+                            onEnterFullscreen = { isFullscreen = true },
                             offlineRecord = offlineRecord,
                             availableDownloadVariants = availableDownloadVariants,
                             showQualityPicker = showQualityPicker,
@@ -588,7 +594,7 @@ fun FilmDetailScreen(
                             onShowJump = { showJumpDialog = true },
                             onConfirmSite = { confirmingSite = true },
                             castState = castState,
-                            onOpenCastPicker = ::openCastPicker,
+                            onOpenCastPicker = if (isTv) null else ::openCastPicker,
                             onCastTogglePlayPause = { castManager.togglePlayPause() },
                             onCastSeek = { castManager.seekTo(it) },
                             onCastSkip = { castManager.skipBy(it) },
@@ -605,6 +611,8 @@ fun FilmDetailScreen(
                             relatedFilms = relatedFilms,
                             finishedReadingRelated = finishedReadingRelated,
                             isFavorite = isFavorite,
+                            isTv = isTv,
+                            onEnterFullscreen = { isFullscreen = true },
                             offlineRecord = offlineRecord,
                             availableDownloadVariants = availableDownloadVariants,
                             showQualityPicker = showQualityPicker,
@@ -758,6 +766,8 @@ private fun DetailContentScroll(
     relatedFilms: List<Film>,
     finishedReadingRelated: Boolean,
     isFavorite: Boolean,
+    isTv: Boolean,
+    onEnterFullscreen: () -> Unit,
     offlineRecord: OfflineMovieRecord?,
     availableDownloadVariants: List<OfflineQualityVariant>,
     showQualityPicker: Boolean,
@@ -827,6 +837,36 @@ private fun DetailContentScroll(
                                 )
                             }
                             Spacer(modifier = Modifier.weight(1f))
+                            if (isTv) {
+                                Surface(
+                                    color = Rose.copy(alpha = 0.22f),
+                                    shape = CircleShape,
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .tvFocusHighlight(shape = CircleShape, borderWidth = 2.dp)
+                                        .clickable(onClick = onEnterFullscreen)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Fullscreen,
+                                            contentDescription = null,
+                                            tint = Rose,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Text(
+                                            text = "全屏播放",
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = Rose
+                                        )
+                                    }
+                                }
+                                Spacer(modifier = Modifier.width(8.dp))
+                            }
                             Box {
                                 DetailOfflinePill(
                                     record = offlineRecord,
@@ -939,6 +979,7 @@ private fun DetailContentScroll(
                                 shape = CircleShape,
                                 modifier = Modifier
                                     .clip(CircleShape)
+                                    .tvFocusHighlight(shape = CircleShape, borderWidth = 2.dp)
                                     .clickable(onClick = onToggleFavorite)
                             ) {
                                 Row(
@@ -1142,6 +1183,7 @@ private fun DetailOfflinePill(
         shape = CircleShape,
         modifier = Modifier
             .clip(CircleShape)
+            .tvFocusHighlight(shape = CircleShape, borderWidth = 2.dp)
             .clickable(onClick = onClick)
     ) {
         Row(
@@ -1189,7 +1231,8 @@ private fun MetadataChipRow(
                     colors = AssistChipDefaults.assistChipColors(
                         containerColor = InkCard,
                         labelColor = Color.White
-                    )
+                    ),
+                    modifier = Modifier.tvFocusHighlight(shape = RoundedCornerShape(8.dp), borderWidth = 2.dp)
                 )
             }
         }
