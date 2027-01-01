@@ -2,6 +2,7 @@ package io.github.tanzhenglian.getav.android.ui.screens
 
 import android.app.Activity
 import android.content.pm.ActivityInfo
+import android.view.KeyEvent
 import android.view.ViewGroup
 import androidx.activity.compose.BackHandler
 import androidx.annotation.OptIn
@@ -292,8 +293,18 @@ fun InlinePlayerStage(
                 if (optionsMenuOpen || speedMenuOpen || qualityMenuOpen) {
                     return@onPreviewKeyEvent false
                 }
+                val nativeKeyCode = keyEvent.nativeKeyEvent.keyCode
+                // 电视端在详情页小窗上按确定键直接进入全屏，一键放大最省事
+                if (isTv && !isFullscreen &&
+                    (nativeKeyCode == KeyEvent.KEYCODE_DPAD_CENTER ||
+                        nativeKeyCode == KeyEvent.KEYCODE_ENTER ||
+                        nativeKeyCode == KeyEvent.KEYCODE_NUMPAD_ENTER)
+                ) {
+                    onToggleFullscreen()
+                    return@onPreviewKeyEvent true
+                }
                 val action = TvRemoteKeyDecisions.resolvePlayerAction(
-                    keyCode = keyEvent.nativeKeyEvent.keyCode,
+                    keyCode = nativeKeyCode,
                     overlayVisible = showOverlay,
                     isNativeMode = mode == PlaybackMode.Native
                 )

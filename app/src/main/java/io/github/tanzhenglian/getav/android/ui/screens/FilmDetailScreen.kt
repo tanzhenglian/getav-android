@@ -72,6 +72,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
@@ -196,6 +198,7 @@ fun FilmDetailScreen(
     }
 
     var isFullscreen by remember(isTv) { mutableStateOf(isTv) }
+    val fullscreenBtnFocusRequester = remember { FocusRequester() }
     var showJumpDialog by remember { mutableStateOf(false) }
     var showingDetailSite by remember { mutableStateOf(false) }
     var confirmingSite by remember { mutableStateOf(false) }
@@ -305,6 +308,12 @@ fun FilmDetailScreen(
 
     FullscreenOrientationEffect(isFullscreen = isFullscreen)
     LaunchedEffect(isFullscreen) { onFullscreenChange(isFullscreen) }
+    LaunchedEffect(isTv, isFullscreen) {
+        if (isTv && !isFullscreen) {
+            delay(80L)
+            runCatching { fullscreenBtnFocusRequester.requestFocus() }
+        }
+    }
 
     BackHandler(enabled = isFullscreen) {
         isFullscreen = false
@@ -512,6 +521,7 @@ fun FilmDetailScreen(
                             finishedReadingRelated = finishedReadingRelated,
                             isFavorite = isFavorite,
                             isTv = isTv,
+                            fullscreenBtnFocusRequester = fullscreenBtnFocusRequester,
                             onEnterFullscreen = { isFullscreen = true },
                             offlineRecord = offlineRecord,
                             availableDownloadVariants = availableDownloadVariants,
@@ -614,6 +624,7 @@ fun FilmDetailScreen(
                             finishedReadingRelated = finishedReadingRelated,
                             isFavorite = isFavorite,
                             isTv = isTv,
+                            fullscreenBtnFocusRequester = fullscreenBtnFocusRequester,
                             onEnterFullscreen = { isFullscreen = true },
                             offlineRecord = offlineRecord,
                             availableDownloadVariants = availableDownloadVariants,
@@ -769,6 +780,7 @@ private fun DetailContentScroll(
     finishedReadingRelated: Boolean,
     isFavorite: Boolean,
     isTv: Boolean,
+    fullscreenBtnFocusRequester: FocusRequester,
     onEnterFullscreen: () -> Unit,
     offlineRecord: OfflineMovieRecord?,
     availableDownloadVariants: List<OfflineQualityVariant>,
@@ -845,7 +857,8 @@ private fun DetailContentScroll(
                                     shape = CircleShape,
                                     modifier = Modifier
                                         .clip(CircleShape)
-                                        .tvFocusHighlight(shape = CircleShape, borderWidth = 2.dp)
+                                        .focusRequester(fullscreenBtnFocusRequester)
+                                        .tvFocusHighlight(shape = CircleShape, borderWidth = 2.5.dp, borderColor = Color.White)
                                         .clickable(onClick = onEnterFullscreen)
                                 ) {
                                     Row(
