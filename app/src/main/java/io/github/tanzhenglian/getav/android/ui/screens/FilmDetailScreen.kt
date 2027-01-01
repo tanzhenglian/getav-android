@@ -101,6 +101,7 @@ import io.github.tanzhenglian.getav.android.ui.components.CenteredVerificationOv
 import io.github.tanzhenglian.getav.android.ui.components.FilmAccessConfirmationOverlay
 import io.github.tanzhenglian.getav.android.ui.components.FilmTile
 import io.github.tanzhenglian.getav.android.ui.components.ShimmerBox
+import io.github.tanzhenglian.getav.android.ui.components.TvDialogTextButton
 import io.github.tanzhenglian.getav.android.ui.components.TvSafePullToRefreshBox
 import io.github.tanzhenglian.getav.android.ui.components.WebViewContainer
 import io.github.tanzhenglian.getav.android.ui.components.rememberIsTvDevice
@@ -740,7 +741,7 @@ fun FilmDetailScreen(
             title = { Text("无法离线缓存") },
             text = { Text(message) },
             confirmButton = {
-                TextButton(onClick = { downloadNotice = null }) { Text("知道了") }
+                TvDialogTextButton(text = "知道了", onClick = { downloadNotice = null })
             }
         )
     }
@@ -751,7 +752,7 @@ fun FilmDetailScreen(
             title = { Text("暂时无法投屏") },
             text = { Text(message) },
             confirmButton = {
-                TextButton(onClick = { castNotice = null }) { Text("知道了") }
+                TvDialogTextButton(text = "知道了", onClick = { castNotice = null })
             }
         )
     }

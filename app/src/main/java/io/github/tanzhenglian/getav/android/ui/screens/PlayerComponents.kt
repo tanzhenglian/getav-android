@@ -106,6 +106,7 @@ import io.github.tanzhenglian.getav.android.cast.TvCastState
 import io.github.tanzhenglian.getav.android.model.Film
 import io.github.tanzhenglian.getav.android.model.PlayerPreferences
 import io.github.tanzhenglian.getav.android.ui.components.CoverImage
+import io.github.tanzhenglian.getav.android.ui.components.TvDialogTextButton
 import io.github.tanzhenglian.getav.android.ui.components.TvPlayerRemoteAction
 import io.github.tanzhenglian.getav.android.ui.components.TvRemoteKeyDecisions
 import io.github.tanzhenglian.getav.android.ui.components.WebViewContainer
@@ -1388,7 +1389,8 @@ fun JumpToTimeDialog(
                 }
             },
             confirmButton = {
-                TextButton(
+                TvDialogTextButton(
+                    text = "跳转",
                     enabled = typedTarget != null,
                     onClick = {
                         typedTarget?.let {
@@ -1396,10 +1398,10 @@ fun JumpToTimeDialog(
                             onDismiss()
                         }
                     }
-                ) { Text("跳转") }
+                )
             },
             dismissButton = {
-                TextButton(onClick = { typingMode = false }) { Text("返回") }
+                TvDialogTextButton(text = "返回", onClick = { typingMode = false })
             }
         )
         return
@@ -1462,10 +1464,13 @@ fun JumpToTimeDialog(
                         fontFamily = FontFamily.Monospace,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    TextButton(onClick = {
-                        textInput = ""
-                        typingMode = true
-                    }) {
+                    TextButton(
+                        onClick = {
+                            textInput = ""
+                            typingMode = true
+                        },
+                        modifier = Modifier.tvFocusHighlight(shape = CircleShape, borderWidth = 2.dp)
+                    ) {
                         Icon(Icons.Default.Keyboard, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(6.dp))
                         Text("键盘输入")
@@ -1474,16 +1479,17 @@ fun JumpToTimeDialog(
             }
         },
         confirmButton = {
-            TextButton(
+            TvDialogTextButton(
+                text = "跳转",
                 enabled = canPick,
                 onClick = {
                     onSeek(selection.toDouble())
                     onDismiss()
                 }
-            ) { Text("跳转") }
+            )
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("取消") }
+            TvDialogTextButton(text = "取消", onClick = onDismiss)
         }
     )
 }
@@ -1497,13 +1503,19 @@ private fun TimeStepperColumn(
 ) {
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
         Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        TextButton(onClick = onIncrement) { Text("+") }
+        TextButton(
+            onClick = onIncrement,
+            modifier = Modifier.tvFocusHighlight(shape = CircleShape, borderWidth = 2.dp)
+        ) { Text("+") }
         Text(
             text = String.format(java.util.Locale.US, "%02d", value),
             style = MaterialTheme.typography.titleMedium,
             fontFamily = FontFamily.Monospace
         )
-        TextButton(onClick = onDecrement) { Text("−") }
+        TextButton(
+            onClick = onDecrement,
+            modifier = Modifier.tvFocusHighlight(shape = CircleShape, borderWidth = 2.dp)
+        ) { Text("−") }
     }
 }
 
@@ -1522,6 +1534,7 @@ private fun CompactMenuOptionRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .tvFocusHighlight(shape = RoundedCornerShape(6.dp), borderWidth = 2.dp)
             .clickable(enabled = enabled, onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically,

@@ -101,6 +101,7 @@ import io.github.tanzhenglian.getav.android.model.SearchScript
 import io.github.tanzhenglian.getav.android.ui.components.DomainDirectoryOverlay
 import io.github.tanzhenglian.getav.android.ui.components.EmptyStateView
 import io.github.tanzhenglian.getav.android.ui.components.FilmTile
+import io.github.tanzhenglian.getav.android.ui.components.TvDialogTextButton
 import io.github.tanzhenglian.getav.android.ui.components.rememberIsTvDevice
 import io.github.tanzhenglian.getav.android.ui.components.tvFocusHighlight
 import io.github.tanzhenglian.getav.android.ui.theme.Ink
@@ -411,6 +412,7 @@ fun MineScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .tvFocusHighlight(shape = RoundedCornerShape(10.dp))
                             .clickable(enabled = cacheBytes > 0L) { confirmClearCache = true }
                             .padding(horizontal = 14.dp, vertical = 14.dp),
                         verticalAlignment = Alignment.CenterVertically
@@ -425,6 +427,7 @@ fun MineScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .tvFocusHighlight(shape = RoundedCornerShape(10.dp))
                             .clickable(enabled = videoCacheBytes > 0L) { confirmClearVideoCache = true }
                             .padding(horizontal = 14.dp, vertical = 14.dp),
                         verticalAlignment = Alignment.CenterVertically
@@ -608,19 +611,17 @@ fun MineScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .tvFocusHighlight(shape = RoundedCornerShape(10.dp))
                                 .clickable {
                                     library.setPlayerRate(option)
                                     showRatePicker = false
                                 }
-                                .padding(vertical = 8.dp),
+                                .padding(horizontal = 6.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             RadioButton(
                                 selected = option == rate,
-                                onClick = {
-                                    library.setPlayerRate(option)
-                                    showRatePicker = false
-                                },
+                                onClick = null,
                                 colors = RadioButtonDefaults.colors(selectedColor = Rose)
                             )
                             Spacer(modifier = Modifier.width(8.dp))
@@ -630,7 +631,7 @@ fun MineScreen(
                 }
             },
             confirmButton = {
-                TextButton(onClick = { showRatePicker = false }) { Text("关闭") }
+                TvDialogTextButton(text = "关闭", onClick = { showRatePicker = false })
             }
         )
     }
@@ -645,19 +646,17 @@ fun MineScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .tvFocusHighlight(shape = RoundedCornerShape(10.dp))
                                 .clickable {
                                     library.setSearchScript(mode)
                                     showScriptPicker = false
                                 }
-                                .padding(vertical = 8.dp),
+                                .padding(horizontal = 6.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             RadioButton(
                                 selected = mode == searchScript,
-                                onClick = {
-                                    library.setSearchScript(mode)
-                                    showScriptPicker = false
-                                },
+                                onClick = null,
                                 colors = RadioButtonDefaults.colors(selectedColor = Rose)
                             )
                             Spacer(modifier = Modifier.width(8.dp))
@@ -667,7 +666,7 @@ fun MineScreen(
                 }
             },
             confirmButton = {
-                TextButton(onClick = { showScriptPicker = false }) { Text("关闭") }
+                TvDialogTextButton(text = "关闭", onClick = { showScriptPicker = false })
             }
         )
     }
@@ -678,15 +677,17 @@ fun MineScreen(
             title = { Text("清空本机观看记录？") },
             text = { Text("仅清空本机观看记录，不会影响收藏内容。") },
             confirmButton = {
-                TextButton(onClick = {
-                    library.clearHistory()
-                    confirmClearHistory = false
-                }) {
-                    Text("清空观看记录", color = MaterialTheme.colorScheme.error)
-                }
+                TvDialogTextButton(
+                    text = "清空观看记录",
+                    isDestructive = true,
+                    onClick = {
+                        library.clearHistory()
+                        confirmClearHistory = false
+                    }
+                )
             },
             dismissButton = {
-                TextButton(onClick = { confirmClearHistory = false }) { Text("取消") }
+                TvDialogTextButton(text = "取消", onClick = { confirmClearHistory = false })
             }
         )
     }
@@ -697,20 +698,22 @@ fun MineScreen(
             title = { Text("清理图片与首页缓存？") },
             text = { Text("仅清理封面图片与首页缓存，不会影响收藏、观看记录和已保存的离线影片。") },
             confirmButton = {
-                TextButton(onClick = {
-                    confirmClearCache = false
-                    coroutineScope.launch {
-                        cacheBytes = withContext(Dispatchers.IO) {
-                            CoverCache.clearAllCaches()
-                            CoverCache.cacheSizeBytes()
+                TvDialogTextButton(
+                    text = "清理图片缓存",
+                    isDestructive = true,
+                    onClick = {
+                        confirmClearCache = false
+                        coroutineScope.launch {
+                            cacheBytes = withContext(Dispatchers.IO) {
+                                CoverCache.clearAllCaches()
+                                CoverCache.cacheSizeBytes()
+                            }
                         }
                     }
-                }) {
-                    Text("清理图片缓存", color = MaterialTheme.colorScheme.error)
-                }
+                )
             },
             dismissButton = {
-                TextButton(onClick = { confirmClearCache = false }) { Text("取消") }
+                TvDialogTextButton(text = "取消", onClick = { confirmClearCache = false })
             }
         )
     }
@@ -721,21 +724,23 @@ fun MineScreen(
             title = { Text("清理本地视频缓存？") },
             text = { Text("将清空临时播放缓存的视频分片，下次在线播放需重新加载；不会影响收藏、观看记录和已保存的离线影片。") },
             confirmButton = {
-                TextButton(onClick = {
-                    confirmClearVideoCache = false
-                    coroutineScope.launch {
-                        videoCacheBytes = withContext(Dispatchers.IO) {
-                            val disk = VideoDiskCache.getInstance(context)
-                            disk.clearAll()
-                            disk.totalSizeBytes()
+                TvDialogTextButton(
+                    text = "清理视频缓存",
+                    isDestructive = true,
+                    onClick = {
+                        confirmClearVideoCache = false
+                        coroutineScope.launch {
+                            videoCacheBytes = withContext(Dispatchers.IO) {
+                                val disk = VideoDiskCache.getInstance(context)
+                                disk.clearAll()
+                                disk.totalSizeBytes()
+                            }
                         }
                     }
-                }) {
-                    Text("清理视频缓存", color = MaterialTheme.colorScheme.error)
-                }
+                )
             },
             dismissButton = {
-                TextButton(onClick = { confirmClearVideoCache = false }) { Text("取消") }
+                TvDialogTextButton(text = "取消", onClick = { confirmClearVideoCache = false })
             }
         )
     }
@@ -746,7 +751,7 @@ fun MineScreen(
             title = { Text("无法离线缓存") },
             text = { Text(notice) },
             confirmButton = {
-                TextButton(onClick = { historyDownloadNotice = null }) { Text("知道了") }
+                TvDialogTextButton(text = "知道了", onClick = { historyDownloadNotice = null })
             }
         )
     }
@@ -1346,27 +1351,28 @@ fun DomainSettingsScreen(onBack: () -> Unit) {
                 }
             },
             confirmButton = {
-                TextButton(onClick = {
-                    when (val res = Site.addCustom(domainInput)) {
-                        is DomainAddResult.Added -> {
-                            domainInput = ""
-                            errorMessage = null
-                            statusMessage = "已添加自定义地址 ${res.host}（点击可手动切换）"
+                TvDialogTextButton(
+                    text = "添加",
+                    onClick = {
+                        when (val res = Site.addCustom(domainInput)) {
+                            is DomainAddResult.Added -> {
+                                domainInput = ""
+                                errorMessage = null
+                                statusMessage = "已添加自定义地址 ${res.host}（点击可手动切换）"
+                            }
+                            is DomainAddResult.Duplicate -> {
+                                errorMessage = "自定义地址「${res.host}」已在列表中。"
+                            }
+                            DomainAddResult.Invalid -> {
+                                errorMessage = "请输入有效的域名，例如 getav.live。"
+                            }
                         }
-                        is DomainAddResult.Duplicate -> {
-                            errorMessage = "自定义地址「${res.host}」已在列表中。"
-                        }
-                        DomainAddResult.Invalid -> {
-                            errorMessage = "请输入有效的域名，例如 getav.live。"
-                        }
+                        showingAdd = false
                     }
-                    showingAdd = false
-                }) {
-                    Text("添加")
-                }
+                )
             },
             dismissButton = {
-                TextButton(onClick = { showingAdd = false }) { Text("取消") }
+                TvDialogTextButton(text = "取消", onClick = { showingAdd = false })
             }
         )
     }

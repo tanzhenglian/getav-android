@@ -63,6 +63,7 @@ import io.github.tanzhenglian.getav.android.ui.components.EmptyStateView
 import io.github.tanzhenglian.getav.android.ui.components.FilmTile
 import io.github.tanzhenglian.getav.android.ui.components.ListingFilterContext
 import io.github.tanzhenglian.getav.android.ui.components.ListingOptionsButton
+import io.github.tanzhenglian.getav.android.ui.components.TvDialogTextButton
 import io.github.tanzhenglian.getav.android.ui.components.tvFocusHighlight
 import io.github.tanzhenglian.getav.android.ui.theme.Ink
 import io.github.tanzhenglian.getav.android.ui.theme.InkCard
@@ -355,15 +356,17 @@ fun SearchScreen(
             title = { Text("清空本机搜索历史？") },
             text = { Text("清空后将移除所有本机搜索记录。") },
             confirmButton = {
-                TextButton(onClick = {
-                    library.clearSearchHistory()
-                    confirmClear = false
-                }) {
-                    Text("清空搜索历史", color = MaterialTheme.colorScheme.error)
-                }
+                TvDialogTextButton(
+                    text = "清空搜索历史",
+                    isDestructive = true,
+                    onClick = {
+                        library.clearSearchHistory()
+                        confirmClear = false
+                    }
+                )
             },
             dismissButton = {
-                TextButton(onClick = { confirmClear = false }) { Text("取消") }
+                TvDialogTextButton(text = "取消", onClick = { confirmClear = false })
             }
         )
     }

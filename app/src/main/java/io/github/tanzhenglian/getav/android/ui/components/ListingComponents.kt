@@ -318,20 +318,17 @@ fun ListingOptionsButton(
                 }
             },
             confirmButton = {
-                TextButton(
+                TvDialogTextButton(
+                    text = "跳转",
                     enabled = parsed != null,
                     onClick = {
                         parsed?.let(onJump)
                         showingJump = false
                     }
-                ) {
-                    Text("跳转")
-                }
+                )
             },
             dismissButton = {
-                TextButton(onClick = { showingJump = false }) {
-                    Text("取消")
-                }
+                TvDialogTextButton(text = "取消", onClick = { showingJump = false })
             }
         )
     }

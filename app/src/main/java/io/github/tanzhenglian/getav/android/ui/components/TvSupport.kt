@@ -16,10 +16,14 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -33,6 +37,7 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -130,6 +135,54 @@ fun TvSafeModalSheet(
             containerColor = containerColor,
             contentColor = contentColor,
             content = content
+        )
+    }
+}
+
+/**
+ * 弹窗确认/取消按钮：手机端保持常规 TextButton，电视遥控器聚焦时整块变亮底色并加白框，
+ * 远距离一眼分辨当前选中的是“确认”还是“取消”。
+ */
+@Composable
+fun TvDialogTextButton(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    isDestructive: Boolean = false
+) {
+    var focused by remember { mutableStateOf(false) }
+    val activeBg = when {
+        !focused -> Color.Transparent
+        isDestructive -> MaterialTheme.colorScheme.error
+        else -> Rose
+    }
+    val activeTextColor = when {
+        !enabled -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
+        focused && isDestructive -> Color.White
+        focused -> Color(0xFF2A0014)
+        isDestructive -> MaterialTheme.colorScheme.error
+        else -> Color.White
+    }
+    TextButton(
+        onClick = onClick,
+        enabled = enabled,
+        modifier = modifier
+            .onFocusChanged { if (focused != it.isFocused) focused = it.isFocused }
+            .then(
+                if (focused) {
+                    Modifier
+                        .background(activeBg, CircleShape)
+                        .border(2.dp, Color.White, CircleShape)
+                } else {
+                    Modifier
+                }
+            )
+    ) {
+        Text(
+            text = text,
+            color = activeTextColor,
+            fontWeight = if (focused) FontWeight.Bold else FontWeight.Medium
         )
     }
 }
