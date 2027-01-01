@@ -8,6 +8,8 @@ import android.view.KeyEvent
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
@@ -18,6 +20,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -151,7 +154,11 @@ fun TvDialogTextButton(
     enabled: Boolean = true,
     isDestructive: Boolean = false
 ) {
-    var focused by remember { mutableStateOf(false) }
+    val interactionSource = remember { MutableInteractionSource() }
+    val interactionFocused by interactionSource.collectIsFocusedAsState()
+    var modifierFocused by remember { mutableStateOf(false) }
+    val focused = interactionFocused || modifierFocused
+
     val activeBg = when {
         !focused -> Color.Transparent
         isDestructive -> MaterialTheme.colorScheme.error
@@ -167,17 +174,18 @@ fun TvDialogTextButton(
     TextButton(
         onClick = onClick,
         enabled = enabled,
-        modifier = modifier
-            .onFocusChanged { if (focused != it.isFocused) focused = it.isFocused }
-            .then(
-                if (focused) {
-                    Modifier
-                        .background(activeBg, CircleShape)
-                        .border(2.dp, Color.White, CircleShape)
-                } else {
-                    Modifier
-                }
-            )
+        interactionSource = interactionSource,
+        shape = CircleShape,
+        colors = ButtonDefaults.textButtonColors(
+            containerColor = activeBg,
+            contentColor = activeTextColor,
+            disabledContentColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
+        ),
+        border = if (focused) BorderStroke(2.dp, Color.White) else null,
+        modifier = modifier.onFocusChanged { state ->
+            val next = state.isFocused || state.hasFocus
+            if (modifierFocused != next) modifierFocused = next
+        }
     ) {
         Text(
             text = text,
